@@ -220,10 +220,9 @@ pub(super) fn validate_restore_windows_receipt(
 pub(super) fn restore_windows_receipt(
     receipt: &WindowsTrashReceipt,
     _original_path: &Path,
-    folders: &crate::file_batch::FolderBatch,
 ) -> std::result::Result<TrashRestoreOutcome, TrashRestoreError> {
     let item_ref = receipt_to_item_ref(receipt);
-    restore_windows_in(&item_ref, &TrashRestoreTarget::OriginalPath, folders)
+    restore_windows(&item_ref, &TrashRestoreTarget::OriginalPath)
 }
 
 struct RecycleRequest {
@@ -395,14 +394,6 @@ pub(super) fn restore_windows(
     item: &TrashItemRef,
     destination: &TrashRestoreTarget,
 ) -> std::result::Result<TrashRestoreOutcome, TrashRestoreError> {
-    restore_windows_in(item, destination, &Default::default())
-}
-
-fn restore_windows_in(
-    item: &TrashItemRef,
-    destination: &TrashRestoreTarget,
-    folders: &crate::file_batch::FolderBatch,
-) -> std::result::Result<TrashRestoreOutcome, TrashRestoreError> {
     let path_display = item
         .proof
         .display_original_path()
@@ -410,7 +401,7 @@ fn restore_windows_in(
     let Some(parsing_name) = decode_windows_key(&item.key) else {
         return Err(TrashRestoreError::MissingOrSpent { path: path_display });
     };
-    if let Some(fast_result) = fast::try_fast_restore(&parsing_name, item, destination, folders) {
+    if let Some(fast_result) = fast::try_fast_restore(&parsing_name, item, destination) {
         return fast_result;
     }
     let result = std::thread::scope(|scope| {

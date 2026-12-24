@@ -1688,15 +1688,9 @@ struct RestorePair {
     row: TrashInventoryItem,
 }
 
-fn lock_restore_pair(
-    r_path: &Path,
-    i_path: &Path,
-    folders: &crate::file_batch::FolderBatch,
-) -> Option<RestorePair> {
+fn lock_restore_pair(r_path: &Path, i_path: &Path) -> Option<RestorePair> {
     let ordinary = |path: &Path| {
-        let file = folders
-            .open_for_delete(path, None)
-            .or_else(|| crate::locked_file::open_for_delete(path).ok())?;
+        let file = crate::locked_file::open_for_delete(path).ok()?;
         let meta = file.metadata().ok()?;
         (meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
             .then_some(file)
@@ -1743,11 +1737,10 @@ pub(super) fn try_fast_restore(
     parsing_name: &OsStr,
     item_ref: &TrashItemRef,
     destination: &TrashRestoreTarget,
-    folders: &crate::file_batch::FolderBatch,
 ) -> Option<Result<TrashRestoreOutcome, TrashRestoreError>> {
     let r_path = Path::new(parsing_name);
     let i_path = companion_i_path(r_path)?;
-    let (checked, pair) = match lock_restore_pair(r_path, &i_path, folders) {
+    let (checked, pair) = match lock_restore_pair(r_path, &i_path) {
         Some(RestorePair { payload, info, row }) => {
             (check_receipt(row, item_ref), Some((payload, info)))
         }
@@ -2141,8 +2134,7 @@ mod tests {
         let record = |ticks| encode_dollar_i_v2(dest.as_os_str(), 1, ticks);
         fs::write(&payload, b"x").expect("payload");
         fs::write(&info, record(134_421_860_545_460_000)).expect("record");
-        let batch = crate::file_batch::FolderBatch::default();
-        let pair = lock_restore_pair(&payload, &info, &batch).expect("pair");
+        let pair = lock_restore_pair(&payload, &info).expect("pair");
         let item = pair.row.to_ref();
         for path in [&payload, &info] {
             assert!(fs::write(path, b"changed").is_err());
@@ -2154,7 +2146,6 @@ mod tests {
                 payload.as_os_str(),
                 &item,
                 &TrashRestoreTarget::OriginalPath,
-                &batch,
             )
             .expect("local")
         };

@@ -2706,28 +2706,6 @@ pub trait VfsProvider {
         unsupported("delete_if_proof_matches")
     }
 
-    /// Check a recorded proof within the read-only undo preflight.
-    fn matches_in_batch(
-        &self,
-        path: &VPath,
-        proof: &MutationProof,
-        _folders: &helm_platform::file_batch::FolderBatch,
-    ) -> Result<bool> {
-        self.mutation_proof_matches(path, proof)
-    }
-
-    /// Guarded single-entry deletion within a batch. All of the usual
-    /// proof, private backup and recovery rules still apply.
-    fn remove_created_in_batch(
-        &self,
-        path: &VPath,
-        proof: &MutationProof,
-        tag: &UndoBackupTag,
-        _folders: &helm_platform::file_batch::FolderBatch,
-    ) -> Result<GuardedDeleteOutcome> {
-        self.delete_if_proof_matches(path, DeleteMode::Single, proof, tag)
-    }
-
     /// Return a journalled cross-volume move through one proof-checked
     /// source handle. Never replace an occupant. None means nothing was
     /// published and the ordinary copy and guarded delete must decide.

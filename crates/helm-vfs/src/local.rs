@@ -2942,8 +2942,12 @@ impl LocalProvider {
         {
             return None;
         }
-        let mut file =
-            folders.open_for_delete(&source, Some(source_root.accepted_directory.device))?;
+        // NTFS is faster opening existing files by their full name.
+        // Confirm that name on the locked handle before reading.
+        let mut file = locked_file::open_for_delete(&source).ok()?;
+        if !helm_platform::fs_no_follow::opened_in_place(&file, &source) {
+            return None;
+        }
         let meta = locked_file::Source::of(&file).ok()?;
         if meta.is_dir || !meta.is_plain || meta.len > 256 * 1024 {
             return None;
@@ -2989,19 +2993,13 @@ impl LocalProvider {
         path: &VPath,
         mode: DeleteMode,
         proof: &MutationProof,
-        folders: Option<&helm_platform::file_batch::FolderBatch>,
     ) -> Option<()> {
         let bound_root = self.bind_root().ok().filter(|root| root.ntfs)?;
         if mode == DeleteMode::Recursive || path.segments().is_empty() {
             return None;
         }
         let real = bound_root.resolve(path).ok()?;
-        let entry = match folders {
-            Some(batch) => {
-                batch.open_for_delete(&real, Some(bound_root.accepted_directory.device))?
-            }
-            None => helm_platform::locked_file::open_for_delete(&real).ok()?,
-        };
+        let entry = helm_platform::locked_file::open_for_delete(&real).ok()?;
         // The proof already reads the volume and kind from this locked
         // handle. Check its volume-relative name too, to reject junctions.
         if !windows_plain_directory(bound_root.accepted_directory.mode)
@@ -3012,7 +3010,7 @@ impl LocalProvider {
                 bound_root.accepted_directory.device,
                 mode == DeleteMode::EmptyDirectory,
             )? != *proof
-            || (folders.is_none() && !helm_platform::fs_no_follow::opened_in_place(&entry, &real))
+            || !helm_platform::fs_no_follow::opened_in_place(&entry, &real)
         {
             return None;
         }
@@ -4052,47 +4050,6 @@ impl VfsProvider for LocalProvider {
         )
     }
 
-    #[cfg(windows)]
-    fn matches_in_batch(
-        &self,
-        path: &VPath,
-        proof: &MutationProof,
-        folders: &helm_platform::file_batch::FolderBatch,
-    ) -> Result<bool> {
-        if let Ok(root) = self.bind_root() {
-            if root.ntfs
-                && windows_plain_directory(root.accepted_directory.mode)
-                && !path.segments().is_empty()
-            {
-                let real = root.resolve(path)?;
-                let device = root.accepted_directory.device;
-                if let Some(entry) = folders.open_for_delete(&real, Some(device)) {
-                    if crate::local_undo::matches_open_file(&entry, proof, device) {
-                        return Ok(true);
-                    }
-                }
-            }
-        }
-        self.mutation_proof_matches(path, proof)
-    }
-
-    #[cfg(windows)]
-    fn remove_created_in_batch(
-        &self,
-        path: &VPath,
-        proof: &MutationProof,
-        tag: &UndoBackupTag,
-        folders: &helm_platform::file_batch::FolderBatch,
-    ) -> Result<GuardedDeleteOutcome> {
-        if self
-            .delete_locked_if_proof_matches(path, DeleteMode::Single, proof, Some(folders))
-            .is_some()
-        {
-            return Ok(GuardedDeleteOutcome::Deleted);
-        }
-        self.delete_if_proof_matches(path, DeleteMode::Single, proof, tag)
-    }
-
     fn delete_if_proof_matches(
         &self,
         path: &VPath,
@@ -4102,7 +4059,7 @@ impl VfsProvider for LocalProvider {
     ) -> Result<GuardedDeleteOutcome> {
         #[cfg(windows)]
         if self
-            .delete_locked_if_proof_matches(path, mode, proof, None)
+            .delete_locked_if_proof_matches(path, mode, proof)
             .is_some()
         {
             return Ok(GuardedDeleteOutcome::Deleted);

@@ -511,7 +511,6 @@ fn preflight_alone(
     provider_identity: &ProviderIdentity,
     provider: &(dyn VfsProvider + Sync),
     trash: Option<&dyn Trash>,
-    handles: &helm_platform::file_batch::FolderBatch,
 ) -> Result<(), ReversePreflightError> {
     match item {
         ReversePlanItem::RemoveCreated { target, proof, .. } => {
@@ -521,7 +520,7 @@ fn preflight_alone(
                     reason: ReverseRefusal::ProviderIdentityMismatch,
                 });
             }
-            match provider.matches_in_batch(target.path(), proof, handles) {
+            match provider.mutation_proof_matches(target.path(), proof) {
                 Ok(true) => {}
                 Ok(false)
                     if folders
@@ -616,7 +615,7 @@ fn preflight_alone(
                     reason: ReverseRefusal::ProviderIdentityMismatch,
                 });
             }
-            match provider.matches_in_batch(to.path(), proof, handles) {
+            match provider.mutation_proof_matches(to.path(), proof) {
                 Ok(true) => {}
                 Ok(false) => {
                     return Err(ReversePreflightError::Refused {
@@ -676,7 +675,6 @@ fn preflight_reverse_plan_impl(
     // depend on each other. They end at the first refusal, which is then the
     // first of its kind in the plan too.
     let folders = folders_with_earlier_items(plan);
-    let handles = helm_platform::file_batch::FolderBatch::default();
     let readers = preflight_readers(plan, provider);
     let mut alone = crate::workers::run_side_by_side(
         readers.width,
@@ -689,14 +687,12 @@ fn preflight_reverse_plan_impl(
                 provider_identity,
                 provider,
                 trash,
-                &handles,
             )
         },
         Result::is_err,
         || false,
     )
     .into_iter();
-    drop(handles);
     if alone.len() == plan.items().len() && alone.as_slice().iter().all(Result::is_ok) {
         readers.did(alone.len() as u64);
         readers.finish();
@@ -913,7 +909,7 @@ pub(crate) fn execute_reverse_item_impl(
             if target.provider() != provider_identity {
                 return ReverseItemOutcome::Refused(ReverseRefusal::ProviderIdentityMismatch);
             }
-            match provider.remove_created_in_batch(target.path(), proof, tag, folders) {
+            match provider.delete_if_proof_matches(target.path(), DeleteMode::Single, proof, tag) {
                 Ok(GuardedDeleteOutcome::Deleted) => ReverseItemOutcome::Removed,
                 Ok(GuardedDeleteOutcome::Stale) => {
                     ReverseItemOutcome::Refused(ReverseRefusal::Stale)
@@ -1047,7 +1043,7 @@ pub(crate) fn execute_reverse_item_impl(
                 }
                 Err(error) => return ReverseItemOutcome::Failed(error),
             }
-            match trash.restore_in_batch(receipt, folders) {
+            match trash.restore(receipt) {
                 Ok(()) => ReverseItemOutcome::TrashRestored,
                 Err(TrashRestoreError::MissingOrSpent { .. })
                     if mode == ReverseExecutionMode::RecoveredUncertain

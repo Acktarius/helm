@@ -908,21 +908,13 @@ mod in_place_tests {
 /// link on the way. Each look at a path costs time on Windows, so this opens it
 /// once and asks the open file everything. `false` only means: look properly.
 #[cfg(windows)]
-pub(crate) fn matches_open_file(file: &fs::File, proof: &MutationProof, volume: u64) -> bool {
-    const DIRECTORY_OR_REPARSE_POINT: u32 = 0x10 | 0x400;
-    ReadProof::start(file)
-        .filter(|read| {
-            read.before.device == volume && read.before.mode & DIRECTORY_OR_REPARSE_POINT == 0
-        })
-        .and_then(|read| read_file_proof(file, read))
-        .is_some_and(|current| current == *proof)
-}
-
-#[cfg(windows)]
 pub(crate) fn file_proof_matches_in_place(real: &Path, proof: &MutationProof, volume: u64) -> bool {
     proof.scheme() == PROOF_SCHEME
         && helm_platform::fs_no_follow::open_regular_file(real).is_ok_and(|file| {
-            matches_open_file(&file, proof, volume)
+            ReadProof::start(&file)
+                .filter(|read| read.before.device == volume)
+                .and_then(|read| read_file_proof(&file, read))
+                .is_some_and(|current| current == *proof)
                 && helm_platform::fs_no_follow::opened_in_place(&file, real)
         })
 }

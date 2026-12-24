@@ -1373,29 +1373,6 @@ impl VfsProvider for MountedProvider {
         provider.mutation_proof_matches(&relative, proof)
     }
 
-    #[cfg(windows)]
-    fn matches_in_batch(
-        &self,
-        path: &VPath,
-        proof: &crate::MutationProof,
-        folders: &helm_platform::file_batch::FolderBatch,
-    ) -> Result<bool> {
-        let (provider, relative) = self.route_for_proof(path, "mutation_proof_matches")?;
-        provider.matches_in_batch(&relative, proof, folders)
-    }
-
-    #[cfg(windows)]
-    fn remove_created_in_batch(
-        &self,
-        path: &VPath,
-        proof: &crate::MutationProof,
-        tag: &crate::UndoBackupTag,
-        folders: &helm_platform::file_batch::FolderBatch,
-    ) -> Result<crate::GuardedDeleteOutcome> {
-        let (provider, relative) = self.route_for_proof(path, "delete_if_proof_matches")?;
-        provider.remove_created_in_batch(&relative, proof, tag, folders)
-    }
-
     fn delete_if_proof_matches(
         &self,
         path: &VPath,
@@ -1790,15 +1767,13 @@ mod tests {
         let old = mounted.capture_mutation_proof(&from).expect("old proof");
         let batch = helm_platform::file_batch::FolderBatch::default();
         assert!(mounted
-            .matches_in_batch(&from, &old, &batch)
+            .mutation_proof_matches(&from, &old)
             .expect("preflight"));
         std::fs::write(&current, b"edited").expect("edit");
-        assert!(!mounted
-            .matches_in_batch(&from, &old, &batch)
-            .expect("stale"));
+        assert!(!mounted.mutation_proof_matches(&from, &old).expect("stale"));
         let tag = crate::UndoBackupTag::new("edited").expect("tag");
         assert_eq!(
-            mounted.remove_created_in_batch(&from, &old, &tag, &batch),
+            mounted.delete_if_proof_matches(&from, crate::DeleteMode::Single, &old, &tag),
             Ok(crate::GuardedDeleteOutcome::Stale)
         );
         assert_eq!(std::fs::read(&current).expect("preserved"), b"edited");

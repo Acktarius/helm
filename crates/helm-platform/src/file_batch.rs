@@ -6,13 +6,12 @@ use crate::locked_file::Folder;
 #[cfg(windows)]
 use std::{
     collections::HashMap,
-    fs::File,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
-/// Share only verified directory handles. Each file still has to be opened
-/// exclusively and its own identity and contents checked.
+/// Verified output directories for exclusive creates. Existing files are
+/// faster to open by full path, even with a separate final-name check.
 #[derive(Default)]
 pub struct FolderBatch {
     #[cfg(windows)]
@@ -21,37 +20,29 @@ pub struct FolderBatch {
 
 #[cfg(windows)]
 impl FolderBatch {
-    fn parent(&self, path: &Path, volume: Option<u64>) -> Option<Arc<Folder>> {
+    fn parent(&self, path: &Path, volume: u64) -> Option<Arc<Folder>> {
         let parent = path.parent()?;
         let name = path.file_name()?.as_encoded_bytes();
         if name.contains(&b':') || name.last().is_some_and(|c| matches!(c, b' ' | b'.')) {
             return None;
         }
-        let matches = |serial| volume.is_none_or(|expected| expected == serial);
         if let Some((serial, folder)) = self.open.lock().ok()?.get(parent) {
-            return matches(*serial).then(|| Arc::clone(folder));
+            return (*serial == volume).then(|| Arc::clone(folder));
         }
         // Open outside the lock. The handle does not share delete, so the
         // directory cannot be moved or replaced during the batch.
         let folder = Arc::new(Folder::open(parent).ok()?);
         let (serial, _) = crate::fs_no_follow::file_id_only(folder.handle()).ok()?;
-        if !matches(serial) || !crate::fs_no_follow::opened_in_place(folder.handle(), parent) {
+        if serial != volume || !crate::fs_no_follow::opened_in_place(folder.handle(), parent) {
             return None;
         }
         let mut open = self.open.lock().ok()?;
-        // Cover a few journal windows of moves (one parent at either
-        // end) without retaining arbitrarily many handles on a large tree.
+        // Cover several journal windows without retaining arbitrarily
+        // many handles on a large tree.
         if open.len() < 256 {
             open.insert(parent.to_owned(), (serial, Arc::clone(&folder)));
         }
         Some(folder)
-    }
-
-    /// Open a single name without following links and deny edits until close.
-    pub fn open_for_delete(&self, path: &Path, volume: Option<u64>) -> Option<File> {
-        self.parent(path, volume)?
-            .open_for_delete(path.file_name()?)
-            .ok()
     }
 
     /// Create a new exclusive, self-deleting child on the accepted volume.
@@ -61,7 +52,7 @@ impl FolderBatch {
         volume: u64,
         size: u64,
     ) -> Option<crate::locked_file::Unfinished> {
-        self.parent(path, Some(volume))?
+        self.parent(path, volume)?
             .create_unfinished(path.file_name()?, size)
             .ok()
     }
@@ -79,18 +70,18 @@ mod tests {
         std::fs::create_dir(&parent).expect("folder");
         let first = parent.join("a");
         std::fs::write(&first, b"original").expect("data");
-        let volume = crate::fs_no_follow::file_id_only(&File::open(&first).expect("open"))
+        let volume = crate::fs_no_follow::file_id_only(&std::fs::File::open(&first).expect("open"))
             .expect("volume")
             .0;
         let batch = FolderBatch::default();
-        let held = batch.parent(&first, Some(volume)).expect("parent");
+        let held = batch.parent(&first, volume).expect("parent");
         let second = parent.join("b");
         assert!(Arc::ptr_eq(
             &held,
-            &batch.parent(&second, Some(volume)).expect("reuse")
+            &batch.parent(&second, volume).expect("reuse")
         ));
         drop(held);
-        assert!(batch.open_for_delete(&first, Some(volume ^ 1)).is_none());
+        assert!(batch.create_unfinished(&second, volume ^ 1, 1).is_none());
         assert!(batch.create_unfinished(&first, volume, 1).is_none());
         assert!(batch.create_unfinished(&second, volume, 1).is_some());
         assert!(!second.exists());

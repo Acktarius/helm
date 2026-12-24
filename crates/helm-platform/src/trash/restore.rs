@@ -917,13 +917,9 @@ fn validate_native_receipt(receipt: &TrashReceipt) -> Result<(), TrashRestoreErr
 }
 
 #[cfg(windows)]
-pub(super) fn restore_windows_receipt(
-    receipt: &TrashReceipt,
-    folders: &crate::file_batch::FolderBatch,
-) -> Result<(), TrashRestoreError> {
+pub(super) fn restore_windows_receipt(receipt: &TrashReceipt) -> Result<(), TrashRestoreError> {
     let win = extract_windows_receipt(receipt)?;
-    super::windows_recycle::restore_windows_receipt(win, &receipt.original_path, folders)
-        .map(|_| ())
+    super::windows_recycle::restore_windows_receipt(win, &receipt.original_path).map(|_| ())
 }
 
 #[cfg(windows)]

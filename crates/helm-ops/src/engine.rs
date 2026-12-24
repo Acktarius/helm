@@ -13535,8 +13535,8 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
         available
     };
     let width = available.min(WINDOWS_CHANGE_WORKERS);
-    // Share verified bin/volume handles for one run of like operations.
-    // Removal batches must release them before removing a parent.
+    // Share verified output folders within one run of plain moves.
+    // Release them before another step can remove a parent.
     let mut slice = None;
     let mut move_pace: Option<(crate::pace::Pace, usize)> = None;
     loop {
@@ -13581,25 +13581,19 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
             return;
         };
 
-        let kind = items.first().and_then(|(first, _)| {
-            let kind = std::mem::discriminant(first);
+        let moving = items.iter().all(|(item, _)| {
             matches!(
-                first,
+                item,
                 ReversePlanItem::RestoreCrossVolumeMove { backup: None, .. }
-                    | ReversePlanItem::RestoreTrashed { .. }
             )
-            .then_some(kind)
-            .filter(|_| {
-                items
-                    .iter()
-                    .all(|(item, _)| std::mem::discriminant(item) == kind)
-            })
         });
-        if kind.is_none() || slice.as_ref().map(|(last, _)| *last) != kind {
-            slice = kind.map(|kind| (kind, helm_platform::file_batch::FolderBatch::default()));
-        }
         let batch = helm_platform::file_batch::FolderBatch::default();
-        let folders = slice.as_ref().map_or(&batch, |(_, handles)| handles);
+        let folders = if moving {
+            slice.get_or_insert_default()
+        } else {
+            slice = None;
+            &batch
+        };
 
         let mut redo_preserved = match (is_redo, items.first()) {
             (true, Some((ReversePlanItem::Relocate { source, .. }, _))) => {
@@ -13617,7 +13611,7 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
         // consecutive windows of independent moves to distinct folders.
         let spread = cfg!(windows)
             && available > width
-            && kind.is_some()
+            && moving
             && crate::reverse::separate_move_folders(&items, WINDOWS_COPY_WORKERS);
         if !spread {
             if let Some((pace, _)) = move_pace.take() {
