@@ -157,6 +157,7 @@ pub mod editor;
 pub mod elevation;
 pub mod environment;
 pub mod file_attrs;
+pub mod file_batch;
 pub mod file_properties;
 pub mod file_tools;
 pub mod file_type_icons;

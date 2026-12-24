@@ -430,6 +430,14 @@ impl ReadProof {
         })
     }
 
+    #[cfg(windows)]
+    pub(crate) fn can_restore(&self, volume: u64, length: u64) -> bool {
+        const READ_ONLY_DIRECTORY_OR_REPARSE: u32 = 0x1 | 0x10 | 0x400;
+        self.before.device == volume
+            && self.before.length == length
+            && self.before.mode & READ_ONLY_DIRECTORY_OR_REPARSE == 0
+    }
+
     pub(crate) fn update(&mut self, bytes: &[u8]) {
         self.hash.update(bytes);
     }

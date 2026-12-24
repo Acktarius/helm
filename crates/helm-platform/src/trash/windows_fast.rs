@@ -1764,28 +1764,32 @@ pub(super) fn try_fast_restore(
         return None;
     }
 
-    match fs::symlink_metadata(&target_path) {
-        Ok(_) => {
-            return Some(Err(TrashRestoreError::Collision {
-                path: target_display,
-            }));
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => {
-            return Some(Err(TrashRestoreError::Io {
-                path: target_display,
-                reason: format!("could not inspect restore destination: {err}"),
-            }));
-        }
-    }
-
     // A successful no-replace rename proves the parent exists. Only walk
     // and possibly recreate parents after a failed attempt.
     let rename = || match &pair {
         Some((payload, _)) => crate::rename_open_handle_no_replace(payload, &target_path),
         None => crate::rename_no_replace(r_path, &target_path),
     };
-    let (recreated_parents, renamed) = match rename() {
+    // A locked payload cannot move over an occupant. Probe the leaf
+    // separately only to classify a failure or before the path fallback.
+    let first = pair.as_ref().map(|_| rename());
+    if !matches!(first, Some(Ok(()))) {
+        match fs::symlink_metadata(&target_path) {
+            Ok(_) => {
+                return Some(Err(TrashRestoreError::Collision {
+                    path: target_display,
+                }));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Some(Err(TrashRestoreError::Io {
+                    path: target_display,
+                    reason: format!("could not inspect restore destination: {err}"),
+                }));
+            }
+        }
+    }
+    let (recreated_parents, renamed) = match first.unwrap_or_else(rename) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             let parents =
                 match create_missing_parents_under_existing_ancestor(&dest_parent, &target_display)

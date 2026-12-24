@@ -1112,15 +1112,16 @@ impl VfsProvider for MountedProvider {
     }
 
     #[cfg(windows)]
-    fn try_publish_member(
+    fn try_publish_member_in(
         &self,
         path: &VPath,
         bytes: &[u8],
         interrupted: &dyn Fn() -> bool,
+        folders: &helm_platform::file_batch::FolderBatch,
     ) -> Option<Result<crate::provider::WritePublication>> {
         let (provider, relative) = self.route(path).ok()?;
         provider
-            .try_publish_member(&relative, bytes, interrupted)
+            .try_publish_member_in(&relative, bytes, interrupted, folders)
             .map(|result| result.map_err(|error| full_path_error(error, &[(&relative, path)])))
     }
 
@@ -1384,17 +1385,18 @@ impl VfsProvider for MountedProvider {
     }
 
     #[cfg(windows)]
-    fn try_return_moved_file(
+    fn try_return_moved_file_in(
         &self,
         current: &VPath,
         original: &VPath,
         proof: &crate::MutationProof,
+        folders: &helm_platform::file_batch::FolderBatch,
     ) -> Option<Result<crate::GuardedRelocationOutcome>> {
         let ((src, from), (dst, to)) = self.with_table(|table| {
             Some((table.resolve(current).ok()?, table.resolve(original).ok()?))
         })?;
         src.local_provider_ref()?
-            .return_locked_file(&from, dst.local_provider_ref()?, &to, proof)
+            .return_locked_file(&from, dst.local_provider_ref()?, &to, proof, folders)
             .map(|result| {
                 result.map_err(|error| full_path_error(error, &[(&from, current), (&to, original)]))
             })
@@ -1793,9 +1795,20 @@ mod tests {
         let (current, original) = (root.join("dst/file"), root.join("src/file"));
         std::fs::write(&current, b"before").expect("seed");
         let old = mounted.capture_mutation_proof(&from).expect("old proof");
+        let batch = helm_platform::file_batch::FolderBatch::default();
+        assert!(mounted
+            .mutation_proof_matches(&from, &old)
+            .expect("preflight"));
         std::fs::write(&current, b"edited").expect("edit");
+        assert!(!mounted.mutation_proof_matches(&from, &old).expect("stale"));
+        let tag = crate::UndoBackupTag::new("edited").expect("tag");
         assert_eq!(
-            mounted.try_return_moved_file(&from, &to, &old),
+            mounted.delete_if_proof_matches(&from, crate::DeleteMode::Single, &old, &tag),
+            Ok(crate::GuardedDeleteOutcome::Stale)
+        );
+        assert_eq!(std::fs::read(&current).expect("preserved"), b"edited");
+        assert_eq!(
+            mounted.try_return_moved_file_in(&from, &to, &old, &batch),
             Some(Ok(Stale))
         );
         assert!(!original.exists());
@@ -1812,11 +1825,13 @@ mod tests {
         assert!(!deep_target.exists());
         assert_eq!(std::fs::read(&current).expect("still there"), b"edited");
         std::fs::write(&original, b"late").expect("late arrival");
-        assert!(mounted.try_return_moved_file(&from, &to, &proof).is_none());
+        assert!(mounted
+            .try_return_moved_file_in(&from, &to, &proof, &batch)
+            .is_none());
         assert_eq!(std::fs::read(&original).expect("untouched"), b"late");
         std::fs::remove_file(&original).expect("vacate original");
         assert_eq!(
-            mounted.try_return_moved_file(&from, &to, &proof),
+            mounted.try_return_moved_file_in(&from, &to, &proof, &batch),
             Some(Ok(Relocated))
         );
         assert_eq!(std::fs::read(original).expect("restored"), b"edited");

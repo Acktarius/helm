@@ -2526,9 +2526,20 @@ pub trait VfsProvider {
     /// conflict path in charge. Never replace a file or publish on interruption.
     fn try_publish_member(
         &self,
+        path: &VPath,
+        bytes: &[u8],
+        interrupted: &dyn Fn() -> bool,
+    ) -> Option<Result<WritePublication>> {
+        self.try_publish_member_in(path, bytes, interrupted, &Default::default())
+    }
+
+    /// As above, sharing verified parents for one worker's extraction batch.
+    fn try_publish_member_in(
+        &self,
         _path: &VPath,
         _bytes: &[u8],
         _interrupted: &dyn Fn() -> bool,
+        _folders: &helm_platform::file_batch::FolderBatch,
     ) -> Option<Result<WritePublication>> {
         None
     }
@@ -2700,9 +2711,20 @@ pub trait VfsProvider {
     /// published and the ordinary copy and guarded delete must decide.
     fn try_return_moved_file(
         &self,
+        current: &VPath,
+        original: &VPath,
+        proof: &MutationProof,
+    ) -> Option<Result<GuardedRelocationOutcome>> {
+        self.try_return_moved_file_in(current, original, proof, &Default::default())
+    }
+
+    /// Return a file within one group of independent undo steps.
+    fn try_return_moved_file_in(
+        &self,
         _current: &VPath,
         _original: &VPath,
         _proof: &MutationProof,
+        _folders: &helm_platform::file_batch::FolderBatch,
     ) -> Option<Result<GuardedRelocationOutcome>> {
         None
     }

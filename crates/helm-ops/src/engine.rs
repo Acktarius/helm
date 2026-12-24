@@ -60,11 +60,11 @@ use crate::runner::{
 };
 use crate::undo_stack::{UndoLimits, UndoStack};
 use crate::{
-    execute_reverse_item_with_trash, ReverseExecutionMode, ReverseItemOutcome, ReversePlan,
-    ReversePlanItem, ReversePreflightError, ReverseRefusal,
+    BackupOwnership, EffectPath, ProviderIdentity, UndoOrigin, UndoReceipt, UndoUnavailable,
 };
 use crate::{
-    BackupOwnership, EffectPath, ProviderIdentity, UndoOrigin, UndoReceipt, UndoUnavailable,
+    ReverseExecutionMode, ReverseItemOutcome, ReversePlan, ReversePlanItem, ReversePreflightError,
+    ReverseRefusal,
 };
 
 /// Largest copy Helm will stream solely to derive a durable undo proof.
@@ -13788,10 +13788,16 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
         .get(&id)
         .is_some_and(|record| matches!(record.spec.request, JobRequest::Redo { .. }));
     let available = shared.provider.parallel_items();
+    let available = if cfg!(windows) {
+        available.min(std::thread::available_parallelism().map_or(1, usize::from))
+    } else {
+        available
+    };
     let width = available.min(WINDOWS_CHANGE_WORKERS);
-    let spread_width = available
-        .min(4)
-        .min(std::thread::available_parallelism().map_or(1, usize::from));
+    // Share verified output folders within one run of plain moves.
+    // Release them before another step can remove a parent.
+    let mut slice = None;
+    let mut move_pace: Option<(crate::pace::Pace, usize)> = None;
     loop {
         // The next items that can run side by side, usually just one. They
         // never cross a flush of the journal, so what a power cut leaves
@@ -13826,8 +13832,26 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
                 })
         };
         let Some((items, control)) = next else {
+            drop(slice);
+            if let Some((pace, _)) = move_pace {
+                pace.finish();
+            }
             finish(&shared, id);
             return;
+        };
+
+        let moving = items.iter().all(|(item, _)| {
+            matches!(
+                item,
+                ReversePlanItem::RestoreCrossVolumeMove { backup: None, .. }
+            )
+        });
+        let batch = helm_platform::file_batch::FolderBatch::default();
+        let folders = if moving {
+            slice.get_or_insert_default()
+        } else {
+            slice = None;
+            &batch
         };
 
         let mut redo_preserved = match (is_redo, items.first()) {
@@ -13842,30 +13866,56 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
         let stop_on_error = lock(&shared.jobs)
             .get(&id)
             .is_some_and(|record| record.spec.error_policy == helm_api::ErrorPolicy::Stop);
-        // A fourth writer helps only when the writes go to different
-        // folders. A single NTFS directory gets slower with four.
-        let width = if cfg!(windows)
-            && spread_width > width
-            && crate::reverse::separate_move_folders(&items, spread_width)
+        // A journal window is too short to time on its own. Learn over
+        // consecutive windows of independent moves to distinct folders.
+        let spread = cfg!(windows)
+            && available > width
+            && moving
+            && crate::reverse::separate_move_folders(&items, WINDOWS_COPY_WORKERS);
+        if !spread {
+            if let Some((pace, _)) = move_pace.take() {
+                pace.finish();
+            }
+        } else if let Some((ReversePlanItem::RestoreCrossVolumeMove { from, to, .. }, _)) =
+            items.first()
         {
-            spread_width
-        } else {
-            width
-        };
+            move_pace.get_or_insert_with(|| {
+                (
+                    crate::pace::Pace::start(
+                        (
+                            "undo-move",
+                            shared.provider.transfer_scope(to.path()),
+                            shared.provider.transfer_scope(from.path()),
+                        ),
+                        width,
+                        available.min(WINDOWS_COPY_WORKERS),
+                    ),
+                    0,
+                )
+            });
+        }
+        let width = move_pace.as_ref().map_or(width, |(pace, _)| {
+            if pace.go_on(pace.width - 1) {
+                pace.width
+            } else {
+                width
+            }
+        });
         let outcomes = crate::workers::run_side_by_side(
             width,
             &items,
             |_, (item, uncertain)| match cache.validated_identity(&shared) {
-                Ok(provider_identity) => execute_reverse_item_with_trash(
+                Ok(provider_identity) => crate::reverse::execute_reverse_item_impl(
                     item,
                     &provider_identity,
                     &*shared.provider,
-                    &*shared.trash,
+                    Some(&*shared.trash),
                     if *uncertain {
                         ReverseExecutionMode::RecoveredUncertain
                     } else {
                         ReverseExecutionMode::Fresh
                     },
+                    folders,
                 ),
                 Err(_) => {
                     ReverseItemOutcome::Refused(crate::ReverseRefusal::ProviderIdentityMismatch)
@@ -13874,6 +13924,23 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
             |outcome| stop_on_error && reverse_failure(outcome.clone()).is_some(),
             || control.state() != ControlState::Run,
         );
+        if let Some((pace, count)) = &mut move_pace {
+            if outcomes.len() == items.len()
+                && outcomes
+                    .iter()
+                    .all(|outcome| matches!(outcome, ReverseItemOutcome::Relocated))
+            {
+                pace.did(items.len() as u64);
+                *count += items.len();
+                if *count >= 8 * crate::reverse::REVERSE_SYNC_EVERY {
+                    pace.finish();
+                    move_pace = None;
+                }
+            } else {
+                move_pace = None;
+            }
+        }
+        drop(batch);
         // Everything that ran is recorded, in order, before a failure among
         // it stops the job.
         let mut stopping = false;
@@ -13970,6 +14037,7 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
         }
         // A terminal stop notifies its own, newer generation (see `mark_stopped`).
         let superseded = if stopping {
+            drop(slice.take());
             if let Err(error) = publish_stop(&shared, id, None, true) {
                 fail_job(&shared, id, &error);
                 return;
