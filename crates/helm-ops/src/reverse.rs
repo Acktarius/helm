@@ -82,7 +82,8 @@ impl ReversePlan {
     }
 
     /// NTFS serialises much of the work in a single folder. Put the first
-    /// file of each folder first, then the second, and so on. Only a new
+    /// file of each folder first, then the second, and so on, so that what runs
+    /// side by side is in different ones. Only a new
     /// submission gets this order. A resumed job uses its journal verbatim.
     pub(crate) fn spread_moves(mut self) -> Self {
         let start = self
@@ -90,49 +91,58 @@ impl ReversePlan {
             .iter()
             .take_while(|item| matches!(item, ReversePlanItem::CreateDirectory { .. }))
             .count();
-        let rest = &mut self.items[start..];
-        let count = rest
-            .iter()
-            .take_while(|item| {
-                matches!(
-                    item,
-                    ReversePlanItem::RestoreCrossVolumeMove { backup: None, .. }
-                )
-            })
-            .count();
-        if count < REVERSE_SYNC_EVERY {
-            return self;
-        }
-        let files = &mut rest[..count];
-        let mut paths = Vec::with_capacity(2 * count);
-        let mut per_folder = HashMap::new();
-        let mut rank = HashMap::with_capacity(count);
-        for item in files.iter() {
-            let ReversePlanItem::RestoreCrossVolumeMove { from, to, tag, .. } = item else {
-                return self;
+        // Steps of files that have nothing to do with each other, up to the first
+        // one that has. A pair stays together.
+        let mut taken: HashSet<&[VfsName]> = HashSet::new();
+        let mut above: HashSet<&[VfsName]> = HashSet::new();
+        let mut per_folder: HashMap<&[VfsName], usize> = HashMap::new();
+        let mut order = Vec::new();
+        let mut end = start;
+        'steps: for step in self.items[start..].chunk_by(completes) {
+            let (place, other) = match &step[0] {
+                ReversePlanItem::RestoreCrossVolumeMove {
+                    from,
+                    to,
+                    backup: None,
+                    ..
+                } => (from, Some(to)),
+                ReversePlanItem::Relocate {
+                    source,
+                    destination,
+                    ..
+                } => (source, Some(destination)),
+                ReversePlanItem::RemoveCreated { target, .. }
+                | ReversePlanItem::RestoreReplaced { target, .. } => (target, None),
+                _ => break,
             };
-            let original = from.path().segments();
-            let Some((_, parent)) = original.split_last() else {
-                return self;
+            for path in std::iter::once(place).chain(other) {
+                let path = path.path().segments();
+                let parents = || (1..path.len()).map(|len| &path[..len]);
+                if above.contains(path) || parents().any(|dir| taken.contains(dir)) {
+                    break 'steps;
+                }
+                if !taken.insert(path) {
+                    break 'steps;
+                }
+                above.extend(parents());
+            }
+            let Some((_, folder)) = place.path().segments().split_last() else {
+                break;
             };
-            paths.extend([original, to.path().segments()]);
-            let index = per_folder.entry(parent).or_insert(0_usize);
-            rank.insert(tag.clone(), *index);
-            *index += 1;
+            let rank = per_folder.entry(folder).or_insert(0);
+            order.push((*rank, end..end + step.len()));
+            *rank += 1;
+            end += step.len();
         }
-        if per_folder.len() < 2 {
+        if end - start < REVERSE_SYNC_EVERY || per_folder.len() < 2 {
             return self;
         }
-        // The small worker batches check independence within one flush.
-        // Here we also have to rule out dependencies across flushes.
-        paths.sort_unstable();
-        if paths.windows(2).any(|pair| pair[1].starts_with(pair[0])) {
-            return self;
-        }
-        files.sort_by_cached_key(|item| match item {
-            ReversePlanItem::RestoreCrossVolumeMove { tag, .. } => rank.get(tag).copied(),
-            _ => None,
-        });
+        order.sort_by_key(|(rank, _)| *rank);
+        let mut items: Vec<_> = self.items.drain(..).map(Some).collect();
+        let order = (0..start)
+            .chain(order.into_iter().flat_map(|(_, step)| step))
+            .chain(end..items.len());
+        self.items = order.filter_map(|at| items[at].take()).collect();
         self
     }
 }
@@ -495,6 +505,11 @@ fn preflight_readers(plan: &ReversePlan, provider: &dyn VfsProvider) -> crate::p
         ReversePlanItem::RestoreReplaced { target, .. } => {
             Some(("check-replaced", 6, target, target))
         }
+        ReversePlanItem::Relocate {
+            source,
+            destination,
+            ..
+        } => Some(("check-moved", 6, source, destination)),
         _ => None,
     }) else {
         return Pace::fixed(most);
@@ -527,6 +542,44 @@ fn folders_with_earlier_items(plan: &ReversePlan) -> HashMap<&[VfsName], usize> 
         }
     }
     folders
+}
+
+/// What the drive says about a [`ReversePlanItem::Relocate`] before any item runs.
+struct RelocationFacts {
+    supported: bool,
+    identity: Result<String, VfsError>,
+    destination: Result<(), VfsError>,
+}
+
+impl RelocationFacts {
+    fn look(
+        item: &ReversePlanItem,
+        recreated: &HashSet<&VPath>,
+        provider: &dyn VfsProvider,
+    ) -> Option<Self> {
+        let ReversePlanItem::Relocate {
+            source,
+            destination,
+            identity,
+            ..
+        } = item
+        else {
+            return None;
+        };
+        // Ask about the nearest folder that is there already: the plan makes the
+        // others first.
+        let mut place = destination.path().clone();
+        let mut parent = crate::redo::parent(&place);
+        while recreated.contains(&parent) {
+            place = parent;
+            parent = crate::redo::parent(&place);
+        }
+        Some(Self {
+            supported: provider.supports_guarded_relocation(source.path(), &place),
+            identity: provider.inspect_relocation_identity(source.path(), identity.as_str()),
+            destination: provider.metadata(destination.path()).map(drop),
+        })
+    }
 }
 
 /// The checks of one item that nothing else in the plan can change.
@@ -759,11 +812,8 @@ fn preflight_reverse_plan_impl(
         || false,
     )
     .into_iter();
-    if alone.len() == plan.items().len() && alone.as_slice().iter().all(Result::is_ok) {
-        readers.did(alone.len() as u64);
-        readers.finish();
-    }
-    let mut virtual_paths: HashMap<VPath, Option<RelocationIdentity>> = HashMap::new();
+    // What a move back finds now. Whether the plan itself changes that is settled
+    // one by one below.
     let recreated: HashSet<&VPath> = plan
         .items()
         .iter()
@@ -772,9 +822,23 @@ fn preflight_reverse_plan_impl(
             _ => None,
         })
         .collect();
+    let mut found = crate::workers::run_side_by_side(
+        readers.width,
+        plan.items(),
+        |_, item| RelocationFacts::look(item, &recreated, provider),
+        |_| false,
+        || false,
+    )
+    .into_iter();
+    if alone.len() == plan.items().len() && alone.as_slice().iter().all(Result::is_ok) {
+        readers.did(alone.len() as u64);
+        readers.finish();
+    }
+    let mut virtual_paths: HashMap<VPath, Option<RelocationIdentity>> = HashMap::new();
     for (item_index, item) in plan.items().iter().enumerate() {
         // Past the first refusal nothing is reached.
         alone.next().unwrap_or(Ok(()))?;
+        let found = found.next().flatten();
         match item {
             ReversePlanItem::RemoveLink { target, .. } => {
                 if target.provider() != provider_identity {
@@ -803,15 +867,13 @@ fn preflight_reverse_plan_impl(
                         reason: ReverseRefusal::ProviderIdentityMismatch,
                     });
                 }
-                // Ask about the nearest folder that is there already: this plan
-                // makes the others first.
-                let mut place = destination.path().clone();
-                let mut parent = crate::redo::parent(&place);
-                while recreated.contains(&parent) {
-                    place = parent;
-                    parent = crate::redo::parent(&place);
-                }
-                if !provider.supports_guarded_relocation(source.path(), &place) {
+                let Some(found) = found else {
+                    return Err(ReversePreflightError::Refused {
+                        item_index,
+                        reason: ReverseRefusal::Unsupported,
+                    });
+                };
+                if !found.supported {
                     return Err(ReversePreflightError::Failed {
                         item_index,
                         error: VfsError::Unsupported {
@@ -827,9 +889,7 @@ fn preflight_reverse_plan_impl(
                             reason: ReverseRefusal::Missing,
                         });
                     }
-                    None => match provider
-                        .inspect_relocation_identity(source.path(), identity.as_str())
-                    {
+                    None => match found.identity {
                         Ok(token) => RelocationIdentity::new(token).map_err(|error| {
                             ReversePreflightError::Failed {
                                 item_index,
@@ -857,8 +917,8 @@ fn preflight_reverse_plan_impl(
                 }
                 let destination_occupied = match virtual_paths.get(destination.path()) {
                     Some(value) => value.is_some(),
-                    None => match provider.metadata(destination.path()) {
-                        Ok(_) => true,
+                    None => match found.destination {
+                        Ok(()) => true,
                         Err(VfsError::NotFound { .. }) => false,
                         Err(error) => {
                             return Err(ReversePreflightError::Failed { item_index, error });
@@ -1438,8 +1498,13 @@ mod move_order_tests {
     }
 
     #[test]
-    fn an_ancestor_in_another_flush_keeps_the_receipt_order() {
-        let plan = moves(true);
+    fn a_step_that_depends_on_another_keeps_its_place() {
+        // The last item brings back a file from beneath the place of the first.
+        let mut plan = moves(true);
+        let last = plan.items()[127].clone();
+        assert_eq!(plan.clone().spread_moves().items()[127], last);
+        // Everything after such an item stays in order too.
+        plan.items.swap(1, 127);
         assert_eq!(plan.clone().spread_moves(), plan);
     }
 }
