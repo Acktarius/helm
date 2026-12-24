@@ -2959,7 +2959,9 @@ impl LocalProvider {
         }
         let bound_root = self.bind_root().ok().filter(|root| root.ntfs)?;
         let (real_from, real_to) = (bound_root.resolve(from).ok()?, bound_root.resolve(to).ok()?);
-        let _guard = self.lock_mutations().ok()?;
+        // Shared, like a group of renames: the open entry is the checked one, and
+        // it takes a free name only.
+        let _guard = self.lock_mutations_shared().ok()?;
         bound_root.revalidate().ok()?;
         let (entry, _, current) = helm_platform::fs_no_follow::open_for_rename(&real_from).ok()?;
         let current = current.filter(|id| id[0] == bound_root.accepted_directory.device)?;
@@ -4998,7 +5000,7 @@ impl VfsProvider for LocalProvider {
                         }));
                         continue;
                     }
-                    let rename_res = helm_platform::rename_open_handle_no_replace(&file, &real_to);
+                    let rename_res = crate::local_undo::rename_in_turn(&file, &real_from, &real_to);
                     drop(file);
                     match rename_res {
                         Ok(()) => {
