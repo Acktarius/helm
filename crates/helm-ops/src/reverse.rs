@@ -203,33 +203,31 @@ pub(crate) fn separate_move_folders(items: &[(ReversePlanItem, bool)], width: us
 /// files to remove or to bring back from another drive whose paths have nothing
 /// to do with each other. At least 1.
 pub(crate) fn independent(items: &[ReversePlanItem], most: usize) -> usize {
-    fn paths(item: &ReversePlanItem) -> Option<Vec<&VPath>> {
-        match item {
-            ReversePlanItem::RemoveCreated { target, .. } => Some(vec![target.path()]),
+    // The paths already accepted are sorted and prefix-free. An ancestor
+    // or descendant compares equal over the shorter path. All such matches
+    // are contiguous, so one binary search finds any dependency.
+    let mut taken: Vec<&[VfsName]> = Vec::with_capacity(2 * most.min(items.len()));
+    for (count, item) in items.iter().take(most).enumerate() {
+        let (first, second) = match item {
+            ReversePlanItem::RemoveCreated { target, .. } => (target, None),
             ReversePlanItem::RestoreCrossVolumeMove {
                 from,
                 to,
                 backup: None,
                 ..
-            } => Some(vec![from.path(), to.path()]),
-            _ => None,
-        }
-    }
-    let mut taken: Vec<&VPath> = Vec::new();
-    for (count, item) in items.iter().take(most).enumerate() {
-        let Some(paths) = paths(item) else {
-            return count.max(1);
+            } => (from, Some(to)),
+            _ => return count.max(1),
         };
-        let related = paths.iter().any(|path| {
-            taken.iter().any(|other| {
-                path.segments().starts_with(other.segments())
-                    || other.segments().starts_with(path.segments())
-            })
-        });
-        if related {
-            return count;
+        for path in std::iter::once(first).chain(second) {
+            let path = path.path().segments();
+            match taken.binary_search_by(|other| {
+                let common = other.len().min(path.len());
+                other[..common].cmp(&path[..common])
+            }) {
+                Ok(_) => return count.max(1),
+                Err(pos) => taken.insert(pos, path),
+            }
         }
-        taken.extend(paths);
     }
     items.len().min(most).max(1)
 }
@@ -451,16 +449,35 @@ pub fn preflight_reverse_plan_with_trash(
     preflight_reverse_plan_impl(plan, provider_identity, provider, Some(trash))
 }
 
-/// Read-only checks keep scaling past the point where NTFS updates contend.
-fn preflight_readers(provider: &dyn VfsProvider) -> usize {
-    let limit = if cfg!(windows) {
-        std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(6)
-    } else {
-        3
+/// Reading proofs on one drive scales further than probing a second
+/// drive for vacant names. Receipt checks also share one bin directory.
+fn preflight_readers(plan: &ReversePlan, provider: &dyn VfsProvider) -> crate::pace::Pace {
+    use crate::pace::Pace;
+
+    let available = provider.parallel_items();
+    if !cfg!(windows) {
+        return Pace::fixed(available.min(3));
+    }
+    let most = available
+        .min(std::thread::available_parallelism().map_or(1, usize::from))
+        .min(6);
+    let Some((name, usual, source, dest)) = plan.items().iter().find_map(|item| match item {
+        ReversePlanItem::RestoreCrossVolumeMove { from, to, .. } => {
+            Some(("check-move", 4, to, from))
+        }
+        ReversePlanItem::RemoveCreated { target, .. } => Some(("check-copy", 6, target, target)),
+        ReversePlanItem::RestoreTrashed { original, .. } => {
+            Some(("check-trash", 4, original, original))
+        }
+        _ => None,
+    }) else {
+        return Pace::fixed(most);
     };
-    provider.parallel_items().min(limit)
+    if plan.items().len() < REVERSE_SYNC_EVERY || most <= 1 {
+        return Pace::fixed(usual.min(most));
+    }
+    let scope = |path: &EffectPath| provider.transfer_scope(path.path());
+    Pace::start((name, scope(source), scope(dest)), usual, most)
 }
 
 /// Every folder that holds, at any depth, something the plan removes, with the
@@ -494,6 +511,7 @@ fn preflight_alone(
     provider_identity: &ProviderIdentity,
     provider: &(dyn VfsProvider + Sync),
     trash: Option<&dyn Trash>,
+    handles: &helm_platform::file_batch::FolderBatch,
 ) -> Result<(), ReversePreflightError> {
     match item {
         ReversePlanItem::RemoveCreated { target, proof, .. } => {
@@ -503,7 +521,7 @@ fn preflight_alone(
                     reason: ReverseRefusal::ProviderIdentityMismatch,
                 });
             }
-            match provider.mutation_proof_matches(target.path(), proof) {
+            match provider.matches_in_batch(target.path(), proof, handles) {
                 Ok(true) => {}
                 Ok(false)
                     if folders
@@ -598,7 +616,7 @@ fn preflight_alone(
                     reason: ReverseRefusal::ProviderIdentityMismatch,
                 });
             }
-            match provider.mutation_proof_matches(to.path(), proof) {
+            match provider.matches_in_batch(to.path(), proof, handles) {
                 Ok(true) => {}
                 Ok(false) => {
                     return Err(ReversePreflightError::Refused {
@@ -658,8 +676,10 @@ fn preflight_reverse_plan_impl(
     // depend on each other. They end at the first refusal, which is then the
     // first of its kind in the plan too.
     let folders = folders_with_earlier_items(plan);
+    let handles = helm_platform::file_batch::FolderBatch::default();
+    let readers = preflight_readers(plan, provider);
     let mut alone = crate::workers::run_side_by_side(
-        preflight_readers(provider),
+        readers.width,
         plan.items(),
         |item_index, item| {
             preflight_alone(
@@ -669,12 +689,18 @@ fn preflight_reverse_plan_impl(
                 provider_identity,
                 provider,
                 trash,
+                &handles,
             )
         },
         Result::is_err,
         || false,
     )
     .into_iter();
+    drop(handles);
+    if alone.len() == plan.items().len() && alone.as_slice().iter().all(Result::is_ok) {
+        readers.did(alone.len() as u64);
+        readers.finish();
+    }
     let mut virtual_paths: HashMap<VPath, Option<RelocationIdentity>> = HashMap::new();
     for (item_index, item) in plan.items().iter().enumerate() {
         // Past the first refusal nothing is reached.
@@ -829,7 +855,14 @@ pub fn execute_reverse_item(
     provider: &dyn VfsProvider,
     mode: ReverseExecutionMode,
 ) -> ReverseItemOutcome {
-    execute_reverse_item_impl(item, provider_identity, provider, None, mode)
+    execute_reverse_item_impl(
+        item,
+        provider_identity,
+        provider,
+        None,
+        mode,
+        &Default::default(),
+    )
 }
 
 /// Execute one reverse item with the platform trash port available.
@@ -840,15 +873,23 @@ pub fn execute_reverse_item_with_trash(
     trash: &dyn Trash,
     mode: ReverseExecutionMode,
 ) -> ReverseItemOutcome {
-    execute_reverse_item_impl(item, provider_identity, provider, Some(trash), mode)
+    execute_reverse_item_impl(
+        item,
+        provider_identity,
+        provider,
+        Some(trash),
+        mode,
+        &Default::default(),
+    )
 }
 
-fn execute_reverse_item_impl(
+pub(crate) fn execute_reverse_item_impl(
     item: &ReversePlanItem,
     provider_identity: &ProviderIdentity,
     provider: &dyn VfsProvider,
     trash: Option<&dyn Trash>,
     mode: ReverseExecutionMode,
+    folders: &helm_platform::file_batch::FolderBatch,
 ) -> ReverseItemOutcome {
     match item {
         ReversePlanItem::CreateDirectory { target } => {
@@ -872,7 +913,7 @@ fn execute_reverse_item_impl(
             if target.provider() != provider_identity {
                 return ReverseItemOutcome::Refused(ReverseRefusal::ProviderIdentityMismatch);
             }
-            match provider.delete_if_proof_matches(target.path(), DeleteMode::Single, proof, tag) {
+            match provider.remove_created_in_batch(target.path(), proof, tag, folders) {
                 Ok(GuardedDeleteOutcome::Deleted) => ReverseItemOutcome::Removed,
                 Ok(GuardedDeleteOutcome::Stale) => {
                     ReverseItemOutcome::Refused(ReverseRefusal::Stale)
@@ -1006,7 +1047,7 @@ fn execute_reverse_item_impl(
                 }
                 Err(error) => return ReverseItemOutcome::Failed(error),
             }
-            match trash.restore(receipt) {
+            match trash.restore_in_batch(receipt, folders) {
                 Ok(()) => ReverseItemOutcome::TrashRestored,
                 Err(TrashRestoreError::MissingOrSpent { .. })
                     if mode == ReverseExecutionMode::RecoveredUncertain
@@ -1037,6 +1078,7 @@ fn execute_reverse_item_impl(
             provider_identity,
             provider,
             mode,
+            folders,
         ),
     }
 }
@@ -1052,6 +1094,7 @@ fn execute_restore_cross_volume_move(
     provider_identity: &ProviderIdentity,
     provider: &dyn VfsProvider,
     mode: ReverseExecutionMode,
+    folders: &helm_platform::file_batch::FolderBatch,
 ) -> ReverseItemOutcome {
     if from.provider() != provider_identity
         || to.provider() != provider_identity
@@ -1060,7 +1103,9 @@ fn execute_restore_cross_volume_move(
         return ReverseItemOutcome::Refused(ReverseRefusal::ProviderIdentityMismatch);
     }
     if mode == ReverseExecutionMode::Fresh && backup.is_none() {
-        if let Some(result) = provider.try_return_moved_file(to.path(), from.path(), proof) {
+        if let Some(result) =
+            provider.try_return_moved_file_in(to.path(), from.path(), proof, folders)
+        {
             return match result {
                 Ok(GuardedRelocationOutcome::Relocated) => ReverseItemOutcome::Relocated,
                 Ok(GuardedRelocationOutcome::Stale) => {
@@ -1278,6 +1323,17 @@ mod move_order_tests {
         };
         assert!(separate_move_folders(&batch(&ordered), 4));
         assert!(!separate_move_folders(&batch(&original), 4));
+    }
+
+    #[test]
+    fn batches_stop_at_the_first_conflict_in_either_direction() {
+        let mut plan = moves(true);
+        assert_eq!(independent(plan.items(), 64), 64);
+        assert_eq!(independent(plan.items(), 128), 127);
+        plan.items.reverse();
+        assert_eq!(independent(plan.items(), 128), 127);
+        plan.items[25] = plan.items[3].clone();
+        assert_eq!(independent(plan.items(), 128), 25);
     }
 
     #[test]
