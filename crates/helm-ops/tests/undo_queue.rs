@@ -884,6 +884,50 @@ fn restart_resumes_after_the_last_durable_inverse_item_without_repeating_it() {
     assert_eq!(reopened.undo_status(), EngineUndoStatus::Empty);
 }
 
+/// Undo steps run in groups. The group must not hide how far it is.
+#[test]
+fn an_undo_shows_each_step_while_its_group_still_runs() {
+    let directory = tempfile::tempdir().expect("journal directory");
+    let names = ["a", "b", "c", "d"];
+    let mut vfs = FakeVfs::builder().dir("/out").parallel_items(4);
+    for name in names {
+        vfs = vfs.file_with_content(&format!("/{name}"), name.as_bytes().to_vec());
+    }
+    let vfs = Arc::new(vfs.build());
+    let engine = Engine::open_with_provider_identity(
+        Arc::clone(&vfs) as Arc<_>,
+        ProviderIdentity::new("fake:undo-progress"),
+        Journal::open(directory.path().join("queue.jsonl")).expect("journal"),
+        |_| {},
+    )
+    .expect("open engine");
+    let copy = engine
+        .submit(JobSpec::new(
+            JobRequest::Copy {
+                sources: names.map(|name| path(&format!("/{name}"))).to_vec(),
+                destination: path("/out"),
+            },
+            ConflictPolicy::Fail,
+        ))
+        .expect("submit copy");
+    assert_eq!(engine.wait(copy), Some(JobState::Completed));
+
+    let (rule, gate) = FaultRule::hang(OpKind::Delete);
+    vfs.schedule(rule.on_path(&path("/out/b")));
+    let undo = engine.submit_undo().expect("submit undo");
+    assert!(gate.wait_until_entered(Duration::from_secs(30)));
+    let done = || engine.job(undo).expect("undo").progress.items_done;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while done() < 3 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let shown = done();
+    gate.release();
+    assert_eq!(engine.wait(undo), Some(JobState::Completed));
+    assert_eq!(shown, 3);
+    assert_eq!(done(), 4);
+}
+
 /// A power cut can take the last checkpoints with it. The undo then looks at
 /// those items again instead of stopping at the first file it already removed.
 #[test]

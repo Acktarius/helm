@@ -32,6 +32,7 @@ What NTFS does was measured first, because it decides the rest:
 6. **Worker counts start from the kind of drive and are then learned.** Hard disk and USB 2, network 4, SSD up to 8, with the limits NTFS sets (4 for copies, 3 for other changes). A long job tries its neighbours' counts and keeps the fastest.
 7. **Moves between drives overlap:** the removals of one group run beside the copies of the next.
 8. **Clearing old backups is grouped** and takes one pass over what is known.
+9. **An undo waits for the disk once per 256 steps** instead of 64 (ADR-0215). Steps are still checked and recorded one by one, and a stop still comes between two files.
 
 ## Alternatives considered
 
@@ -50,7 +51,7 @@ What NTFS does was measured first, because it decides the rest:
 
 ### Negative
 
-- After a power cut, up to 64 files may wait under their backup names until recovery puts them back.
+- After a power cut, up to 64 files may wait under their backup names until recovery puts them back. A resumed undo looks at up to 256 steps again. An older Helm that takes over an undo after a power cut expects at most 64: it reports the others as "file changed" although they are done.
 - A merge that is cancelled leaves its files in two folders, like any other half-finished move. Undo brings them back.
 
 ### Neutral

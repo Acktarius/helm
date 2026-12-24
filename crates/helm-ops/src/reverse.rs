@@ -135,7 +135,7 @@ impl ReversePlan {
             *rank += 1;
             end += step.len();
         }
-        if end - start < REVERSE_SYNC_EVERY || per_folder.len() < 2 {
+        if end - start < WORTH_SPREADING || per_folder.len() < 2 {
             return self;
         }
         order.sort_by_key(|(rank, _)| *rank);
@@ -178,7 +178,11 @@ pub enum ReverseExecutionMode {
 /// covers, and so the most a power cut can make a resumed undo look at again,
 /// apart from the second half of a pair that starts at the end ([`window`]).
 /// A killed process loses none: the records are written, only not flushed.
-pub(crate) const REVERSE_SYNC_EVERY: usize = 64;
+pub(crate) const REVERSE_SYNC_EVERY: usize = 256;
+
+/// Below this many steps, arranging them for several workers takes longer than
+/// it saves.
+const WORTH_SPREADING: usize = 64;
 
 impl ReversePlanItem {
     /// Whether [`ReverseExecutionMode::RecoveredUncertain`] can tell that this
@@ -527,7 +531,7 @@ fn preflight_readers(plan: &ReversePlan, provider: &dyn VfsProvider) -> crate::p
     }) else {
         return Pace::fixed(most);
     };
-    if plan.items().len() < REVERSE_SYNC_EVERY || most <= 1 {
+    if plan.items().len() < WORTH_SPREADING || most <= 1 {
         return Pace::fixed(usual.min(most));
     }
     let scope = |path: &EffectPath| provider.transfer_scope(path.path());

@@ -14013,22 +14013,36 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
                 width
             }
         });
-        let run = |(item, uncertain): &(ReversePlanItem, bool)| match cache
-            .validated_identity(&shared)
-        {
-            Ok(provider_identity) => crate::reverse::execute_reverse_item_impl(
-                item,
-                &provider_identity,
-                &*shared.provider,
-                Some(&*shared.trash),
-                if *uncertain {
-                    ReverseExecutionMode::RecoveredUncertain
-                } else {
-                    ReverseExecutionMode::Fresh
-                },
-                folders,
-            ),
-            Err(_) => ReverseItemOutcome::Refused(crate::ReverseRefusal::ProviderIdentityMismatch),
+        let run = |(item, uncertain): &(ReversePlanItem, bool)| {
+            let outcome = match cache.validated_identity(&shared) {
+                Ok(provider_identity) => crate::reverse::execute_reverse_item_impl(
+                    item,
+                    &provider_identity,
+                    &*shared.provider,
+                    Some(&*shared.trash),
+                    if *uncertain {
+                        ReverseExecutionMode::RecoveredUncertain
+                    } else {
+                        ReverseExecutionMode::Fresh
+                    },
+                    folders,
+                ),
+                Err(_) => {
+                    ReverseItemOutcome::Refused(crate::ReverseRefusal::ProviderIdentityMismatch)
+                }
+            };
+            // Shown now: a group of large files or on a slow drive takes a while.
+            let event = {
+                let mut jobs = lock(&shared.jobs);
+                if let Some(record) = jobs.get_mut(&id) {
+                    record.progress.items_done = record.progress.items_done.saturating_add(1);
+                }
+                shared.touch(&mut jobs, id)
+            };
+            if let Some(event) = event {
+                (shared.sink)(event);
+            }
+            outcome
         };
         let failed = |outcome: &ReverseItemOutcome| reverse_failure(outcome.clone()).is_some();
         // A stop comes between pairs, not inside one: a name would stay empty.
@@ -14102,7 +14116,6 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
                 };
                 engine_redo::note_realized(record, record.cursor, &realized);
                 record.cursor = record.cursor.saturating_add(1);
-                record.progress.items_done = record.progress.items_done.saturating_add(1);
                 let stop = if let Some(error) = failure.clone() {
                     let (source, target) = reverse_item_paths(&item);
                     record.failures.push(JobFailure {
