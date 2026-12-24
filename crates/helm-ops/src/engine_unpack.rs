@@ -80,6 +80,38 @@ pub(super) fn item_width(
     provider.parallel_items_between(item.source().unwrap_or(target), target)
 }
 
+/// A parallel unpack batch contains only indexed, random-access ZIP files.
+/// NTFS can update different directories concurrently. Keep siblings on
+/// one worker unless one directory would dominate the whole batch. The
+/// indices still refer to the original plan, including during recovery.
+pub(super) fn folder_groups(items: &[PlanItem], width: usize) -> Option<Vec<Vec<usize>>> {
+    if items.len() < width * 2 {
+        return None;
+    }
+    let mut groups = Vec::<Vec<usize>>::new();
+    let mut folders = HashMap::new();
+    let mut overlap = PathOverlapTracker::default();
+    for (index, item) in items.iter().enumerate() {
+        if item.action() != crate::ItemAction::CopyFile
+            || item.collision().is_some()
+            || !overlap.try_add_pair(item.target(), None, true)
+        {
+            return None;
+        }
+        let (_, folder) = item.target().segments().split_last()?;
+        let slot = folders.entry(folder).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        let group = &mut groups[*slot];
+        group.push(index);
+        if group.len() > items.len().div_ceil(width) {
+            return None;
+        }
+    }
+    (groups.len() >= width).then_some(groups)
+}
+
 pub(super) fn stream_failure(ctx: &ItemContext<'_>, error: VfsError) -> Executed {
     if ctx.control.interrupted() {
         Executed::Interrupted
@@ -324,5 +356,30 @@ fn report_drained(shared: &Arc<Shared>, id: u64, bytes: u64) {
     };
     if let Some(event) = event {
         (shared.sink)(event);
+    }
+}
+
+#[cfg(test)]
+mod folder_group_tests {
+    use super::*;
+
+    #[test]
+    fn zip_workers_get_disjoint_siblings_and_keep_the_original_indices() {
+        let items: Vec<_> = (0..24)
+            .map(|i| {
+                let path = VPath::parse(&format!("/dir{}/file{i}", i % 4)).expect("path");
+                PlanItem::copy_file(path.clone(), path, 1)
+            })
+            .collect();
+        let groups = folder_groups(&items, 3).expect("disjoint folders");
+        assert_eq!(groups.len(), 4);
+        for (i, group) in groups.iter().enumerate() {
+            assert_eq!(group, &(i..24).step_by(4).collect::<Vec<_>>());
+        }
+        let mut repeated = items.clone();
+        repeated[23] = repeated[0].clone();
+        assert!(folder_groups(&repeated, 3).is_none());
+        let flat: Vec<_> = items.iter().step_by(4).cloned().collect();
+        assert!(folder_groups(&flat, 3).is_none());
     }
 }

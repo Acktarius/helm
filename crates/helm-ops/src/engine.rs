@@ -13249,14 +13249,22 @@ fn batch_step(
     }) {
         return BatchEnd::failed(err);
     }
-    let control = {
+    let (control, unpack) = {
         let jobs = lock(&shared.jobs);
         match jobs.get(&id) {
-            Some(record) => record.control.clone(),
+            Some(record) => (
+                record.control.clone(),
+                matches!(record.spec.request, JobRequest::Unpack { .. }),
+            ),
             None => return BatchEnd::default(),
         }
     };
 
+    let groups = if cfg!(windows) && unpack {
+        engine_unpack::folder_groups(&items, width)
+    } else {
+        None
+    };
     let width = if cfg!(windows)
         && items
             .iter()
@@ -13283,11 +13291,23 @@ fn batch_step(
                 halt.store(true, Ordering::SeqCst);
                 lock(&fatal).get_or_insert(err);
             };
+            let mut group = [].iter();
             loop {
                 if halt.load(Ordering::SeqCst) || control.state() != ControlState::Run {
                     break;
                 }
-                let position = next.fetch_add(1, Ordering::SeqCst);
+                let position = if let Some(groups) = &groups {
+                    if group.len() == 0 {
+                        let Some(batch) = groups.get(next.fetch_add(1, Ordering::SeqCst)) else {
+                            break;
+                        };
+                        group = batch.iter();
+                    }
+                    let Some(&position) = group.next() else { break };
+                    position
+                } else {
+                    next.fetch_add(1, Ordering::SeqCst)
+                };
                 let (Some(&index), Some(item)) = (indices.get(position), items.get(position))
                 else {
                     break;
