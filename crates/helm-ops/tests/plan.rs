@@ -1114,6 +1114,22 @@ fn a_move_between_drives_shares_batches_and_removes_after_copying() {
     assert!(items[first_removal..]
         .iter()
         .all(|item| item.action() == ItemAction::Remove && item.is_guarded()));
+    // The same folder twice, as Windows sees it, is not removed beside itself.
+    let twice = plan_for(
+        &{
+            let (vfs, _) = marked_folders();
+            vfs.mkdir(&vp("/src/D0")).expect("other case");
+            vfs.with_volume(&vp("/dst"), 7)
+        },
+        JobRequest::Move {
+            sources: vec![vp("/src/d0"), vp("/src/D0")],
+            destination: vp("/dst"),
+        },
+    );
+    assert!(twice
+        .items()
+        .iter()
+        .all(|item| item.action() == ItemAction::MoveEntry));
     // One item alone keeps being decided when it runs, and so does one that
     // meets something at the target.
     for (sources, moves) in [(sources[..1].to_vec(), 1), (sources[..2].to_vec(), 1)] {
