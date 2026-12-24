@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { createRoot, createSignal } from "solid-js";
+import { createEffect, createRoot, createSignal } from "solid-js";
 import { describe, expect, it } from "vitest";
 import type { PaneChromeSnapshot, WindowResult } from "../generated/api";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
@@ -100,5 +100,31 @@ describe("tab-bound FilePanel projection", () => {
     expect(filePanel).toContain("const draft = projectionState.draft");
     expect(filePanel).toContain("projectionState.editDraft(event.currentTarget.value)");
     expect(filePanel).toContain("projectionState.publish(projection.tab, projection.chrome, projection.window, request, chromeFresh)");
+  });
+
+  it("does not notify chrome subscribers when only the window updates", () => {
+    let chromeRuns = 0;
+    let windowRuns = 0;
+    const sharedChrome = chrome("/tab-a");
+    const fixture = createRoot((dispose) => {
+      const [activeTab] = createSignal(1);
+      const state = createTabBoundPanelProjection(activeTab);
+      createEffect(() => {
+        state.chrome();
+        chromeRuns += 1;
+      });
+      createEffect(() => {
+        state.window();
+        windowRuns += 1;
+      });
+      return { dispose, state };
+    });
+    fixture.state.publish(1, sharedChrome, windowResult("a.txt"), { offset: 0, len: 20 }, true);
+    const chromeAfterFirst = chromeRuns;
+    const windowAfterFirst = windowRuns;
+    fixture.state.publish(1, sharedChrome, windowResult("b.txt"), { offset: 20, len: 20 }, false);
+    expect(chromeRuns).toBe(chromeAfterFirst);
+    expect(windowRuns).toBe(windowAfterFirst + 1);
+    fixture.dispose();
   });
 });

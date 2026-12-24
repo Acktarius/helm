@@ -1412,3 +1412,89 @@ it("keeps core-quoted command dock inserts in the resolved shortcut receipt", as
   });
   expect(executeMock).toHaveBeenCalledWith("cmdline.insert_name", {}, "Ctrl+Enter");
 });
+
+describe("ResolveChord resolution cache", () => {
+  it("reuses cached core resolutions for repeated presses and skips extra ResolveChord queries", async () => {
+    const resolver = new ChordResolver({ cacheKey: () => "pane" });
+    resolves({ Command: { id: "file.activate", args: {} } });
+    resolves({ Command: { id: "nav.parent", args: {} } });
+
+    expect(await resolver.feed(press("Enter"))).toEqual({ kind: "executed", id: "file.activate" });
+    expect(await resolver.feed(press("Enter"))).toEqual({ kind: "executed", id: "file.activate" });
+    expect(await resolver.feed(press("Backspace"))).toEqual({ kind: "executed", id: "nav.parent" });
+    expect(await resolver.feed(press("Backspace"))).toEqual({ kind: "executed", id: "nav.parent" });
+
+    expect(queryMock).toHaveBeenCalledTimes(2);
+    expect(executeMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("recomputes dynamic pageRows on cached PageDown hits", async () => {
+    let rows = 20;
+    const resolver = new ChordResolver({ cacheKey: () => "pane", pageRows: () => rows });
+    resolves({ Command: { id: "cursor.page_down", args: undefined } });
+
+    expect(await resolver.feed(press("PageDown"))).toEqual({
+      kind: "executed", id: "cursor.page_down", rows: 20,
+    });
+    resolver.release(press("PageDown"));
+    rows = 35;
+    expect(await resolver.feed(press("PageDown"))).toEqual({
+      kind: "executed", id: "cursor.page_down", rows: 35,
+    });
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    expect(executeMock).toHaveBeenLastCalledWith("cursor.page_down", { rows: 35 }, "PgDn");
+  });
+
+  it("bypasses the cache when cacheKey returns null and clears on invalidateCache", async () => {
+    let scope: string | null = "pane";
+    const resolver = new ChordResolver({ cacheKey: () => scope });
+    resolves({ Command: { id: "file.activate", args: {} } });
+    await resolver.feed(press("Enter"));
+    expect(queryMock).toHaveBeenCalledTimes(1);
+
+    // Null scope (e.g., folder tree open) bypasses cache and queries core directly.
+    scope = null;
+    resolves({ Command: { id: "tree.open", args: {} } });
+    expect(await resolver.feed(press("Enter"))).toEqual({ kind: "executed", id: "tree.open" });
+    expect(queryMock).toHaveBeenCalledTimes(2);
+
+    // Returning to pane scope reuses cache until invalidated.
+    scope = "pane";
+    expect(await resolver.feed(press("Enter"))).toEqual({ kind: "executed", id: "file.activate" });
+    expect(queryMock).toHaveBeenCalledTimes(2);
+
+    resolver.invalidateCache();
+    resolves({ Command: { id: "file.view", args: {} } });
+    expect(await resolver.feed(press("Enter"))).toEqual({ kind: "executed", id: "file.view" });
+    expect(queryMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not populate the cache from a resolve that was invalidated in flight", async () => {
+    let settleFirst!: (value: unknown) => void;
+    queryMock.mockImplementationOnce(() => new Promise(resolve => { settleFirst = resolve; }));
+    const resolver = new ChordResolver({ cacheKey: () => "pane" });
+
+    const first = resolver.feed(press("Enter"));
+    resolver.invalidateCache();
+    settleFirst({ ChordResolution: { Command: { id: "file.activate", args: {} } } });
+    await first;
+
+    resolves({ Command: { id: "file.view", args: {} } });
+    expect(await resolver.feed(press("Enter"))).toEqual({ kind: "executed", id: "file.view" });
+    expect(queryMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("caches multi-chord Pending prefixes and their completed commands", async () => {
+    const resolver = new ChordResolver({ cacheKey: () => "pane" });
+    resolves("Pending");
+    resolves({ Command: { id: "nav.parent", args: {} } });
+
+    expect(await resolver.feed(press("k", { ctrlKey: true }))).toEqual({ kind: "pending", sequence: ["Ctrl+K"] });
+    expect(await resolver.feed(press("s", { ctrlKey: true }))).toEqual({ kind: "executed", id: "nav.parent" });
+    expect(await resolver.feed(press("k", { ctrlKey: true }))).toEqual({ kind: "pending", sequence: ["Ctrl+K"] });
+    expect(await resolver.feed(press("s", { ctrlKey: true }))).toEqual({ kind: "executed", id: "nav.parent" });
+
+    expect(queryMock).toHaveBeenCalledTimes(2);
+    expect(executeMock).toHaveBeenCalledTimes(2);
+  });
+});

@@ -4,9 +4,10 @@
  * WebView2 drops the focused name field to the page body. Plain keys then
  * reached nothing. Focus must stay inside Find — on the results once shown.
  */
-import { afterEach, expect, it } from "vitest";
-
-import { byTestId, clickTestId, mountFind, settle, typeInto, unmountAll } from "./findOverlayHarness";
+import { afterEach, expect, it, vi } from "vitest";
+import { createFindController } from "./find";
+import { findBackend } from "./findTestBackend";
+import { byTestId, clickTestId, mountFind, mountWith, settle, typeInto, unmountAll } from "./findOverlayHarness";
 
 afterEach(() => unmountAll());
 
@@ -23,4 +24,55 @@ it("keeps focus inside Find after a search starts with focus dropped to the body
   expect(document.activeElement).not.toBe(document.body);
   expect(overlay.contains(document.activeElement)).toBe(true);
   expect(document.activeElement).toBe(byTestId("find-results"));
+});
+
+it("keeps criteria fields enabled and avoids forced style/scroll reads when starting on wide layout", async () => {
+  let releaseStart!: () => void;
+  const backend = findBackend({ hits: [{ path: "/search/a.txt" }] });
+  const controller = createFindController({
+    query: (q) => backend.query(q),
+    dispatch: async (cmd) => {
+      if (typeof cmd === "object" && "Execute" in cmd && cmd.Execute.id === "find.start") {
+        await new Promise<void>((resolve) => { releaseStart = resolve; });
+      }
+      return backend.dispatch(cmd);
+    },
+    pollMs: 60_000,
+  });
+  // Wide desktop layout: the narrow-only views tablist is hidden (`display: none`).
+  const origStyle = window.getComputedStyle;
+  const styleSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+    const res = origStyle.call(window, el, pseudo);
+    if (el instanceof HTMLElement && el.classList.contains("find-overlay__views")) {
+      return { ...res, display: "none" } as CSSStyleDeclaration;
+    }
+    return res;
+  });
+  try {
+    mountWith(controller, { activePanePath: "/search" });
+    await settle();
+    await typeInto("find-name-input", "txt");
+    styleSpy.mockClear();
+
+    const list = byTestId("find-results");
+    let scrollReads = 0;
+    Object.defineProperty(list, "scrollTop", {
+      configurable: true,
+      get() { scrollReads += 1; return 0; },
+      set() {},
+    });
+
+    byTestId<HTMLButtonElement>("find-start").click();
+    await settle();
+    expect(byTestId<HTMLButtonElement>("find-start").disabled).toBe(true);
+    expect(byTestId<HTMLInputElement>("find-name-input").disabled).toBe(false);
+    expect(byTestId<HTMLInputElement>("find-content-input").disabled).toBe(false);
+    releaseStart();
+    await settle();
+    expect(byTestId<HTMLButtonElement>("find-start").disabled).toBe(false);
+    expect(styleSpy).not.toHaveBeenCalled();
+    expect(scrollReads).toBe(0);
+  } finally {
+    styleSpy.mockRestore();
+  }
 });

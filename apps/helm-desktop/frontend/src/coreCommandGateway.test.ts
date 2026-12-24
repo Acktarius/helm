@@ -590,3 +590,28 @@ it("validates the confirmed dock folder after earlier queued changes", async () 
   await navigation;
   expect(core.trace).toEqual(["nav.parent:null"]);
 });
+
+it("notifies keymap invalidation listener for keymap and folder-tree mutations only", async () => {
+  const gateway = new CoreCommandGateway(async () => null);
+  let invalidations = 0;
+  gateway.setKeymapInvalidationListener(() => { invalidations += 1; });
+
+  await gateway.execute("file.activate");
+  await gateway.execute("nav.parent");
+  expect(invalidations).toBe(0);
+
+  await gateway.dispatch({ RebindKey: { chord: "F9", command: "nav.parent" } });
+  expect(invalidations).toBeGreaterThan(0);
+
+  const afterRebind = invalidations;
+  await gateway.dispatch({ ResetKeymap: {} });
+  expect(invalidations).toBeGreaterThan(afterRebind);
+
+  const afterReset = invalidations;
+  await gateway.dispatch({ UpdateSettings: { theme: "dark" } });
+  expect(invalidations).toBeGreaterThan(afterReset);
+
+  const afterSettings = invalidations;
+  await gateway.execute("tree.focus");
+  expect(invalidations).toBeGreaterThan(afterSettings);
+});

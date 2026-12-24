@@ -1044,7 +1044,10 @@ function App(props: AppProps) {
     return () => { if (treeSubscribers.get(address) === refresh) treeSubscribers.delete(address); };
   };
   onMount(() => {
-    const listener = onFolderTreeChanged(view => treeSubscribers.get(treeViewAddress(view))?.());
+    const listener = onFolderTreeChanged(view => {
+      resolver.invalidateCache();
+      treeSubscribers.get(treeViewAddress(view))?.();
+    });
     onCleanup(() => {
       void listener.then(unlisten => unlisten(), () => undefined);
     });
@@ -1250,6 +1253,7 @@ function App(props: AppProps) {
       const settings = await loadSettingsSnapshot();
       setFnBarHidden(fnBarHiddenFromSettings(settings));
       setFolderTreeLayout(settings.ui.folder_tree ?? "off");
+      resolver.invalidateCache();
       setDockEnabled(settings.ui.command_dock ?? true);
       setContextMenuMode(settings.ui.context_menu ?? "helm");
       dock.refreshState(value => value + 1);
@@ -2538,6 +2542,10 @@ function App(props: AppProps) {
   const resolver = new ChordResolver({
     captureShellAction: captureShellAction,
     execute: executeWithArchivePassword,
+    cacheKey: () =>
+      folderTreeLayout() === "off" && document.querySelector('[role="tree"]') == null
+        ? "pane"
+        : null,
     onFolderOpenProgress: (result, args) => {
       setFavoriteChordProgress(result ? { result, args } : undefined);
     },
@@ -2575,6 +2583,8 @@ function App(props: AppProps) {
       return previewSelectionCommand(side,id,args,rows,discardQueued ?? false);
     },
   });
+  coreCommands.setKeymapInvalidationListener(() => resolver.invalidateCache());
+  onCleanup(() => coreCommands.setKeymapInvalidationListener(null));
   // Raised by core's typed `ConfirmationRequired` refusal of a permanent
   // delete, and the only thing that re-issues one confirmed. `onDeleted`
   // runs the same post-execute routing every other command gets, so a

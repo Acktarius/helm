@@ -612,9 +612,8 @@ export function FindOverlay(props: FindOverlayProps) {
   }
 
   /**
-   * The same as {@link narrowLayout}, kept up to date by the size of the dialog.
-   * Asking for a style while results are being drawn makes the browser lay out
-   * the unfinished page.
+   * Whether the dialog is in its narrow stacked layout, kept up to date by the
+   * size of the dialog so nothing asks for a style while results are being drawn.
    */
   const [narrow, setNarrow] = createSignal(false);
   onMount(() => {
@@ -633,10 +632,11 @@ export function FindOverlay(props: FindOverlayProps) {
   /** Change page/view, carrying the result list's offset across the hide. */
   function showSearchState(nextPage: FindPage, nextView: SearchView) {
     const wasShown = resultsShown(page(), view());
-    if (wasShown && listRef) resultsScrollTop = listRef.scrollTop;
+    const willBeShown = resultsShown(nextPage, nextView);
+    if (wasShown && !willBeShown && listRef) resultsScrollTop = listRef.scrollTop;
     setPage(nextPage);
     setView(nextView);
-    if (!wasShown && resultsShown(nextPage, nextView) && listRef) {
+    if (!wasShown && willBeShown && listRef) {
       listRef.scrollTop = resultsScrollTop;
     }
   }
@@ -783,7 +783,10 @@ export function FindOverlay(props: FindOverlayProps) {
       )?.focus();
       return;
     }
-    if (after.error == null) showSearchState("search", "results");
+    if (after.error == null) {
+      if (narrow()) showSearchState("search", "results");
+      else if (page() !== "search") showSearchState("search", view());
+    }
     keepFocusInside();
   }
 
@@ -908,7 +911,10 @@ export function FindOverlay(props: FindOverlayProps) {
     if (rootInput && document.activeElement !== rootInput) rootInput.scrollLeft = rootInput.scrollWidth;
   }
   const rootText = createMemo(() => snap().form.root);
-  createEffect(on([rootText, page, view], () => queueMicrotask(showRootEnd)));
+  const criteriaVisible = createMemo(() => page() === "search" && (!narrow() || view() === "criteria"));
+  createEffect(on([rootText, criteriaVisible], ([, visible]) => {
+    if (visible) queueMicrotask(showRootEnd);
+  }));
 
   const driveRoot = () => {
     const folder = activeFolder();
@@ -1559,7 +1565,7 @@ export function FindOverlay(props: FindOverlayProps) {
     }
   }
 
-  const form = () => snap().form;
+  const form = createMemo(() => snap().form);
 
   /** The walk's current directory while searching — rendered as its own
    *  truncatable span so a long path can never break the one-line footer. */
@@ -1735,13 +1741,12 @@ export function FindOverlay(props: FindOverlayProps) {
                     placeholder="*.rs; README*"
                     value={form().name}
                     data-testid="find-name-input"
-                    disabled={busy()}
                     {...invalidProps("name", "find-name-error")}
                     onInput={(e) => edit({ name: e.currentTarget.value })}
                   />
                   <button type="button" class="find-overlay__inline" data-testid="find-recent-toggle"
                     aria-label="Recent searches" title="Recent searches" aria-expanded={historyOpen()}
-                    aria-controls="find-history" disabled={busy()} onClick={toggleHistory}>
+                    aria-controls="find-history" onClick={toggleHistory}>
                     <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
                       <path d="M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v5l4 2" />
                     </svg>
@@ -1791,16 +1796,15 @@ export function FindOverlay(props: FindOverlayProps) {
                     placeholder="text inside files…"
                     value={form().content}
                     data-testid="find-content-input"
-                    disabled={busy()}
                     {...invalidProps("content", "find-content-error")}
                     onInput={(e) => edit({ content: e.currentTarget.value })}
                   />
                   <div class="find-overlay__inline">
-                    <button type="button" title="Match text case" aria-label="Match text case" disabled={busy()}
+                    <button type="button" title="Match text case" aria-label="Match text case"
                       aria-pressed={form().contentMatchCase ?? form().matchCase}
                       onClick={() => setCase("content", !(form().contentMatchCase ?? form().matchCase))}>Aa</button>
                     <button type="button" title="Regular expression" aria-label="Regular expression"
-                      disabled={busy() || form().contentMode === "not_contains"}
+                      disabled={form().contentMode === "not_contains"}
                       aria-pressed={form().contentMode === "regex"}
                       onClick={() => edit({ contentMode: form().contentMode === "regex" ? "contains" : "regex" })}>.*</button>
                   </div>
@@ -1823,7 +1827,6 @@ export function FindOverlay(props: FindOverlayProps) {
                   class="find-overlay__select"
                   data-testid="find-scope"
                   value={form().scope}
-                  disabled={busy()}
                   aria-invalid={fieldError("scope") != null}
                   aria-describedby={fieldError("scope") != null ? "find-scope-error" : undefined}
                   onChange={(e) => chooseScope(e.currentTarget.value as FindScope)}
@@ -1862,7 +1865,6 @@ export function FindOverlay(props: FindOverlayProps) {
                   title="0 searches only the folder's own entries; empty means unlimited"
                   value={form().maxDepth}
                   data-testid="find-max-depth"
-                  disabled={busy()}
                   aria-invalid={fieldError("maxDepth") != null}
                   aria-describedby={fieldError("maxDepth") != null ? "find-max-depth-error" : "find-depth-hint"}
                   onInput={(e) => {
@@ -1910,7 +1912,6 @@ export function FindOverlay(props: FindOverlayProps) {
                             : "Folder to search"
                     }
                     data-testid="find-root-input"
-                    disabled={busy()}
                     aria-invalid={rootFieldError() != null}
                     aria-describedby={[rootFieldError() != null ? "find-root-error" : "", rootPreviewLabel(form().root) ? "find-root-alias-preview" : ""].filter(Boolean).join(" ") || undefined}
                     onKeyDown={onRootKeyDown}
@@ -1930,7 +1931,7 @@ export function FindOverlay(props: FindOverlayProps) {
                     type="button"
                     class="find-overlay__quiet-btn"
                     data-testid="find-root-browse"
-                    disabled={busy() || pickingFolder() || atRootLimit()}
+                    disabled={pickingFolder() || atRootLimit()}
                     title={loadedRoots() ? "Add a folder to the search" : "Choose folder to search"}
                     onClick={() => void browseFolder()}
                   >
@@ -1940,7 +1941,7 @@ export function FindOverlay(props: FindOverlayProps) {
                     type="button"
                     class="find-overlay__quiet-btn"
                     data-testid="find-root-current"
-                    disabled={busy() || props.activePanePath == null}
+                    disabled={props.activePanePath == null}
                     title="Search the active pane's folder"
                     onClick={() => chooseScope("current_pane")}
                   >
@@ -1948,7 +1949,7 @@ export function FindOverlay(props: FindOverlayProps) {
                   </button>
                   <Show when={driveRoot()}>{root =>
                     <button type="button" class="find-overlay__quiet-btn" data-testid="find-drive"
-                      disabled={busy()} onClick={() => edit({ scope: "custom", root: root(), roots: [] })}>
+                      onClick={() => edit({ scope: "custom", root: root(), roots: [] })}>
                       Current drive ({root()})
                     </button>
                   }</Show>
@@ -1961,7 +1962,7 @@ export function FindOverlay(props: FindOverlayProps) {
                       type="button"
                       class="find-overlay__quiet-btn"
                       data-testid="find-root-add"
-                      disabled={busy() || atRootLimit()}
+                      disabled={atRootLimit()}
                       title="Add the folder typed above to the list"
                       onClick={() => addFolder(null)}
                     >
@@ -1971,7 +1972,7 @@ export function FindOverlay(props: FindOverlayProps) {
                       type="button"
                       class="find-overlay__quiet-btn"
                       data-testid="find-root-add-active"
-                      disabled={busy() || atRootLimit() || activeFolder() == null}
+                      disabled={atRootLimit() || activeFolder() == null}
                       title={
                         activeFolder() == null
                           ? "The active pane shows no folder to add"
@@ -1985,7 +1986,7 @@ export function FindOverlay(props: FindOverlayProps) {
                       type="button"
                       class="find-overlay__quiet-btn"
                       data-testid="find-root-add-other"
-                      disabled={busy() || atRootLimit() || otherFolder() == null}
+                      disabled={atRootLimit() || otherFolder() == null}
                       title={
                         otherFolder() == null
                           ? "The other pane shows no folder to add"
@@ -2064,7 +2065,6 @@ export function FindOverlay(props: FindOverlayProps) {
                             class="find-overlay__quiet-btn find-overlay__root-btn"
                             data-testid="find-root-remove"
                             aria-label={`Remove ${displayPath(root.path)}`}
-                            disabled={busy()}
                             onClick={() => removeFolder(index())}
                           >
                             Remove
@@ -2110,7 +2110,6 @@ export function FindOverlay(props: FindOverlayProps) {
                     id="find-search-method"
                     class="find-overlay__select"
                     data-testid="find-search-method"
-                    disabled={busy()}
                     aria-invalid={fieldError("index") != null}
                     aria-describedby={fieldError("index") ? "find-index-availability find-index-error" : "find-index-availability"}
                     onChange={event => edit({ index: event.currentTarget.value as FindIndexMode })}
@@ -2151,7 +2150,6 @@ export function FindOverlay(props: FindOverlayProps) {
                   class="find-overlay__select find-overlay__type-toggle"
                   data-testid="find-file-type"
                   ref={typesToggleRef}
-                  disabled={busy()}
                   aria-expanded={typesOpen()}
                   aria-controls="find-file-type-options"
                   title={typesError() != null ? `File types could not be loaded: ${typesError()}` : "Choose one or more file types"}
@@ -2177,7 +2175,6 @@ export function FindOverlay(props: FindOverlayProps) {
                             value={choice.id}
                             data-testid={`find-file-type-option-${choice.id}`}
                             checked={form().fileTypes.includes(choice.id)}
-                            disabled={busy()}
                             onChange={(e) => chooseFileType(choice.id, e.currentTarget.checked)}
                           />
                           {choice.offered ? choice.label : `${choice.label} (not offered by this version)`}
@@ -2188,7 +2185,7 @@ export function FindOverlay(props: FindOverlayProps) {
                       type="button"
                       class="find-overlay__quiet-btn"
                       data-testid="find-file-type-clear"
-                      disabled={busy() || form().fileTypes.length === 0}
+                      disabled={form().fileTypes.length === 0}
                       onClick={() => edit({ fileTypes: [] })}
                     >
                       Any type
@@ -2826,7 +2823,6 @@ export function FindOverlay(props: FindOverlayProps) {
                       value="text"
                       data-testid="find-name-mode-text"
                       checked={nameMode() === "text"}
-                      disabled={busy()}
                       onChange={() => chooseNameMode("text")}
                     />
                     Text
@@ -2838,7 +2834,6 @@ export function FindOverlay(props: FindOverlayProps) {
                       value="wildcard"
                       data-testid="find-name-mode-wildcard"
                       checked={nameMode() === "wildcard"}
-                      disabled={busy()}
                       onChange={() => chooseNameMode("wildcard")}
                     />
                     Wildcards
@@ -2850,7 +2845,6 @@ export function FindOverlay(props: FindOverlayProps) {
                       value="exact"
                       data-testid="find-name-mode-exact"
                       checked={nameMode() === "exact"}
-                      disabled={busy()}
                       onChange={() => chooseNameMode("exact")}
                     />
                     Exact name
@@ -2862,7 +2856,6 @@ export function FindOverlay(props: FindOverlayProps) {
                       value="regex"
                       data-testid="find-regex"
                       checked={nameMode() === "regex"}
-                      disabled={busy()}
                       onChange={() => chooseNameMode("regex")}
                     />
                     Regex
@@ -2878,7 +2871,6 @@ export function FindOverlay(props: FindOverlayProps) {
                   class="find-overlay__select"
                   data-testid="find-name-target"
                   value={form().nameTarget}
-                  disabled={busy()}
                   onChange={(e) => edit({ nameTarget: e.currentTarget.value as FindNameTarget })}
                 >
                   <option value="name">File name</option>
@@ -2890,7 +2882,6 @@ export function FindOverlay(props: FindOverlayProps) {
                   type="checkbox"
                   data-testid="find-match-case"
                   checked={form().matchCase}
-                  disabled={busy()}
                   onChange={(e) => setCase("name", e.currentTarget.checked)}
                 />
                 Match case
@@ -2908,7 +2899,6 @@ export function FindOverlay(props: FindOverlayProps) {
                   class="find-overlay__select"
                   data-testid="find-content-mode"
                   value={form().contentMode}
-                  disabled={busy()}
                   aria-describedby="find-content-hint"
                   onChange={(e) => edit({ contentMode: e.currentTarget.value as FindContentMode })}
                 >
@@ -2923,7 +2913,6 @@ export function FindOverlay(props: FindOverlayProps) {
                     type="checkbox"
                     data-testid="find-content-match-case"
                     checked={form().contentMatchCase ?? form().matchCase}
-                    disabled={busy()}
                     onChange={(e) => setCase("content", e.currentTarget.checked)}
                   />
                   Match case
@@ -2933,7 +2922,6 @@ export function FindOverlay(props: FindOverlayProps) {
                     type="checkbox"
                     data-testid="find-whole-words"
                     checked={form().wholeWords}
-                    disabled={busy()}
                     onChange={(e) => edit({ wholeWords: e.currentTarget.checked })}
                   />
                   Whole words
@@ -2963,7 +2951,6 @@ export function FindOverlay(props: FindOverlayProps) {
                     }}
                     data-testid="find-target-files"
                     aria-pressed={form().target === "files"}
-                    disabled={busy()}
                     onClick={() => edit({ target: "files" })}
                   >
                     Files
@@ -2976,7 +2963,6 @@ export function FindOverlay(props: FindOverlayProps) {
                     }}
                     data-testid="find-target-dirs"
                     aria-pressed={form().target === "dirs"}
-                    disabled={busy()}
                     onClick={() => edit({ target: "dirs" })}
                   >
                     Directories
@@ -2989,7 +2975,6 @@ export function FindOverlay(props: FindOverlayProps) {
                     }}
                     data-testid="find-target-all"
                     aria-pressed={form().target === "all"}
-                    disabled={busy()}
                     onClick={() => edit({ target: "all" })}
                   >
                     All
@@ -3005,7 +2990,6 @@ export function FindOverlay(props: FindOverlayProps) {
                   class="find-overlay__select"
                   data-testid="find-hidden"
                   value={form().hidden}
-                  disabled={busy()}
                   onChange={(e) => edit({ hidden: e.currentTarget.value as FindHidden })}
                 >
                   <option value="include">Include hidden entries</option>
@@ -3018,14 +3002,13 @@ export function FindOverlay(props: FindOverlayProps) {
                     type="checkbox"
                     data-testid="find-search-archives"
                     checked={form().searchArchives}
-                    disabled={busy()}
                     onChange={(e) => edit({ searchArchives: e.currentTarget.checked })}
                   />
                   Search archives
                 </label>
                 <label class="find-overlay__check">
                   <input type="checkbox" data-testid="find-skip-git-ignored"
-                    checked={form().skipGitIgnored} disabled={busy()}
+                    checked={form().skipGitIgnored}
                     {...invalidProps("skipGitIgnored", "find-skip-git-ignored-error")}
                     onChange={(event) => edit({ skipGitIgnored: event.currentTarget.checked })} />
                   Skip Git-ignored entries
@@ -3048,7 +3031,7 @@ export function FindOverlay(props: FindOverlayProps) {
                   title="Nested archive inspection depth (1 to 8; empty uses default 2)"
                   value={form().maxArchiveDepth}
                   data-testid="find-max-archive-depth"
-                  disabled={busy() || !form().searchArchives}
+                  disabled={!form().searchArchives}
                   {...invalidProps("maxArchiveDepth", "find-max-archive-depth-error")}
                   onInput={(e) => edit({ maxArchiveDepth: e.currentTarget.value })}
                 />
@@ -3085,7 +3068,6 @@ export function FindOverlay(props: FindOverlayProps) {
                     aria-label="Minimum size"
                     value={form().sizeMin}
                     data-testid="find-size-min"
-                    disabled={busy()}
                     {...invalidProps("sizeMin", "find-size-error")}
                     onInput={(e) => edit({ sizeMin: e.currentTarget.value })}
                   />
@@ -3099,7 +3081,6 @@ export function FindOverlay(props: FindOverlayProps) {
                     aria-label="Maximum size"
                     value={form().sizeMax}
                     data-testid="find-size-max"
-                    disabled={busy()}
                     {...invalidProps("sizeMax", "find-size-error")}
                     onInput={(e) => edit({ sizeMax: e.currentTarget.value })}
                   />
@@ -3122,7 +3103,6 @@ export function FindOverlay(props: FindOverlayProps) {
                   class="find-overlay__select"
                   data-testid="find-modified"
                   value={form().modified}
-                  disabled={busy()}
                   {...invalidProps("modified", "find-modified-error")}
                   onChange={(e) => edit({ modified: e.currentTarget.value as FindModifiedChoice })}
                 >
@@ -3142,7 +3122,6 @@ export function FindOverlay(props: FindOverlayProps) {
                       aria-label="Age"
                       value={form().modifiedAmount}
                       data-testid="find-modified-amount"
-                      disabled={busy()}
                       {...invalidProps("modifiedAmount", "find-modified-error")}
                       onInput={(e) => edit({ modifiedAmount: e.currentTarget.value })}
                     />
@@ -3151,7 +3130,6 @@ export function FindOverlay(props: FindOverlayProps) {
                       aria-label="Age unit"
                       data-testid="find-modified-unit"
                       value={form().modifiedUnit}
-                      disabled={busy()}
                       onChange={(e) => edit({ modifiedUnit: e.currentTarget.value as FindAgeUnit })}
                     >
                       <For each={AGE_UNITS}>
@@ -3168,7 +3146,6 @@ export function FindOverlay(props: FindOverlayProps) {
                       aria-label="From (first day included)"
                       value={form().modifiedFrom}
                       data-testid="find-modified-from"
-                      disabled={busy()}
                       {...invalidProps("modifiedFrom", "find-modified-error")}
                       onInput={(e) => edit({ modifiedFrom: e.currentTarget.value })}
                     />
@@ -3181,7 +3158,6 @@ export function FindOverlay(props: FindOverlayProps) {
                       aria-label="To (last day included)"
                       value={form().modifiedTo}
                       data-testid="find-modified-to"
-                      disabled={busy()}
                       {...invalidProps("modifiedTo", "find-modified-error")}
                       onInput={(e) => edit({ modifiedTo: e.currentTarget.value })}
                     />
@@ -3217,7 +3193,6 @@ export function FindOverlay(props: FindOverlayProps) {
                   placeholder="*.log; *.tmp"
                   value={form().excludeFiles}
                   data-testid="find-exclude-files"
-                  disabled={busy()}
                   {...invalidProps("excludeFiles", "find-exclude-files-error")}
                   onInput={(e) => edit({ excludeFiles: e.currentTarget.value })}
                 />
@@ -3242,7 +3217,6 @@ export function FindOverlay(props: FindOverlayProps) {
                     title="Skipped folders are not searched at all"
                     value={form().excludeFolders}
                     data-testid="find-exclude-folders"
-                    disabled={busy()}
                     {...invalidProps("excludeFolders", "find-exclude-folders-error")}
                     onInput={(e) => edit({ excludeFolders: e.currentTarget.value })}
                   />
@@ -3250,7 +3224,6 @@ export function FindOverlay(props: FindOverlayProps) {
                     type="button"
                     class="find-overlay__quiet-btn"
                     data-testid="find-exclude-preset"
-                    disabled={busy()}
                     title="Add .git, node_modules and target"
                     onClick={() =>
                       edit({ excludeFolders: withCommonProjectExclusions(form().excludeFolders) })

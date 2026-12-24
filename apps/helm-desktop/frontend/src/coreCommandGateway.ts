@@ -47,6 +47,7 @@ export class CoreCommandGateway {
   #tokens: Record<PaneSide, number> = { left: 0, right: 0 };
   #issuedCommandCount = 0;
   #isTrashRouteActive: () => boolean = () => false;
+  #onKeymapOrTreeCommand: (() => void) | null = null;
 
   readonly transfers: TransferRequests;
 
@@ -57,6 +58,11 @@ export class CoreCommandGateway {
   /** Register a synchronous check for whether the active pane shows the Trash route. */
   setTrashRouteActiveCheck(check: () => boolean): void {
     this.#isTrashRouteActive = check;
+  }
+
+  /** Register a listener notified when a command may change keymap or folder-tree focus. */
+  setKeymapInvalidationListener(listener: (() => void) | null): void {
+    this.#onKeymapOrTreeCommand = listener;
   }
 
   /** Read-only count of commands that reached the serialized sender. */
@@ -280,12 +286,32 @@ export class CoreCommandGateway {
   #enqueue<T>(unit: (raw: CommandSender) => Promise<T>): Promise<T> {
     const raw: CommandSender = (command) => {
       this.#issuedCommandCount += 1;
-      return this.send(command);
+      if (!mayAffectChordResolution(command)) return this.send(command);
+      this.#onKeymapOrTreeCommand?.();
+      return this.send(command).finally(() => this.#onKeymapOrTreeCommand?.());
     };
     const run = this.#tail.then(() => unit(raw));
     this.#tail = run.then(() => undefined, () => undefined);
     return run;
   }
+}
+
+function mayAffectChordResolution(command: Command): boolean {
+  if (typeof command === "string") return false;
+  if (
+    "RebindKey" in command
+    || "UnbindKey" in command
+    || "ResetKeymap" in command
+    || "UpdateSettings" in command
+    || "SetFolderTreeLayout" in command
+  ) {
+    return true;
+  }
+  if ("Execute" in command) {
+    const id = command.Execute.id;
+    return id.startsWith("tree.") || id.startsWith("hotlist.");
+  }
+  return false;
 }
 
 function activeTab(workspace: WorkspaceSnapshot, pane: PaneSide): number {
