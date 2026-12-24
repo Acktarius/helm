@@ -70,6 +70,23 @@ impl FileFacts {
         }
     }
 
+    /// From a Windows file's own numbers: 100 ns ticks since 1601 and its flags.
+    #[cfg(windows)]
+    pub(crate) fn of_windows(modified: i64, attributes: u32) -> Self {
+        const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+        let since = modified - UNIX_EPOCH_TICKS;
+        let distance = std::time::Duration::from_nanos(since.unsigned_abs().saturating_mul(100));
+        Self {
+            modified: if since >= 0 {
+                std::time::UNIX_EPOCH.checked_add(distance)
+            } else {
+                std::time::UNIX_EPOCH.checked_sub(distance)
+            },
+            flags: windows_impl::carried(attributes),
+            mode: None,
+        }
+    }
+
     /// A file on a server: its time in Unix seconds and its Unix permissions,
     /// as far as the server tells them. Zero is what servers send when they do
     /// not know, not a date in 1970 or a file nobody may open.
@@ -297,8 +314,11 @@ mod windows_impl {
 
     pub(super) fn carried_flags(source: &std::fs::Metadata) -> u32 {
         use std::os::windows::fs::MetadataExt as _;
-        source.file_attributes()
-            & (FILE_ATTRIBUTE_READONLY.0 | FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0)
+        carried(source.file_attributes())
+    }
+
+    pub(super) fn carried(attributes: u32) -> u32 {
+        attributes & (FILE_ATTRIBUTE_READONLY.0 | FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0)
     }
 
     pub(super) fn set_open_flags(file: &std::fs::File, flags: u32) -> io::Result<()> {

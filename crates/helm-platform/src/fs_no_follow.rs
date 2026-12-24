@@ -215,6 +215,39 @@ pub fn volume_file_system(file: &File) -> io::Result<String> {
     Ok(String::from_utf16_lossy(&name[..len]))
 }
 
+/// Everything Windows tells about an open file in one answer. The path at its
+/// end is cut off, which does not matter to anyone here.
+#[cfg(windows)]
+pub(crate) fn query_all(
+    file: &File,
+) -> io::Result<windows_sys::Wdk::Storage::FileSystem::FILE_ALL_INFORMATION> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FileAllInformation, NtQueryInformationFile, FILE_ALL_INFORMATION,
+    };
+    use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, STATUS_BUFFER_OVERFLOW};
+
+    // SAFETY: zeroes are a valid value of this plain structure.
+    let mut all: FILE_ALL_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut status = windows_sys::Win32::System::IO::IO_STATUS_BLOCK::default();
+    // SAFETY: the handle is open, and the buffer matches `FileAllInformation`.
+    let code = unsafe {
+        NtQueryInformationFile(
+            file.as_raw_handle(),
+            &mut status,
+            std::ptr::from_mut(&mut all).cast(),
+            std::mem::size_of::<FILE_ALL_INFORMATION>() as u32,
+            FileAllInformation,
+        )
+    };
+    if code < 0 && code != STATUS_BUFFER_OVERFLOW {
+        // SAFETY: turns a status value into an error number.
+        let error = unsafe { RtlNtStatusToDosError(code) };
+        return Err(io::Error::from_raw_os_error(error as i32));
+    }
+    Ok(all)
+}
+
 /// Read [`NodeInfo`] from an open handle. A volume that reports no file ID
 /// (all zero) is refused as unsupported rather than given a fake identity.
 #[cfg(windows)]
@@ -222,29 +255,22 @@ pub fn node_info(file: &File) -> io::Result<NodeInfo> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
-        FileBasicInfo, FileIdInfo, FileStandardInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
-        FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_STANDARD_INFO,
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
     };
 
-    fn query<T: Default>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
-        let mut info = T::default();
-        // SAFETY: file owns a live handle, and the buffer is a `T` of the size
-        // passed, which is the structure `class` fills.
-        unsafe {
-            GetFileInformationByHandleEx(
-                HANDLE(file.as_raw_handle()),
-                class,
-                std::ptr::from_mut(&mut info).cast(),
-                std::mem::size_of::<T>() as u32,
-            )
-        }
-        .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
-        Ok(info)
+    let mut id = FILE_ID_INFO::default();
+    // SAFETY: file owns a live handle, and the buffer matches `FileIdInfo`.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileIdInfo,
+            std::ptr::from_mut(&mut id).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
     }
-
-    let id: FILE_ID_INFO = query(file, FileIdInfo)?;
-    let basic: FILE_BASIC_INFO = query(file, FileBasicInfo)?;
-    let standard: FILE_STANDARD_INFO = query(file, FileStandardInfo)?;
+    .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
+    let all = query_all(file)?;
+    let (basic, standard) = (all.BasicInformation, all.StandardInformation);
     let file_id = u128::from_le_bytes(id.FileId.Identifier);
     if file_id == 0 {
         return Err(io::Error::new(

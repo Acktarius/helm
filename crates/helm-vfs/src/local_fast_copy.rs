@@ -124,7 +124,14 @@ fn read_sized(
     while read < probe {
         match source.read(&mut bytes[read..probe]) {
             Ok(0) => break,
-            Ok(n) => read += n,
+            Ok(n) => {
+                read += n;
+                // One byte more was asked for: on Windows less than that is
+                // the end of the file, and needs no second read to see it.
+                if cfg!(windows) && read == expected {
+                    break;
+                }
+            }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => {
                 return Err(VfsError::Io {
@@ -530,8 +537,6 @@ fn fast_copy_batch_siblings_inner(
     // - Elsewhere fast write mode (ADR-0197) creates the file and writes it.
     let direct = cfg!(windows) || opts.direct_new_file && !opts.require_proof;
     if verified.is_none() && opts.no_replace && direct {
-        let strong_before =
-            opts.require_proof && bound_root.strong_path_supported(siblings[0].dest_vpath);
         let _guard = match acquire_shared_mutation_lock(mutation_lock) {
             Ok(guard) => guard,
             Err(err) => {
@@ -565,6 +570,16 @@ fn fast_copy_batch_siblings_inner(
             }
             return outcomes;
         };
+        // The open folder cannot be renamed or replaced, nor can those above
+        // it, so where it is now is where it stays. Only an unusual spelling
+        // needs a look at every folder on the way, before and after.
+        #[cfg(windows)]
+        let pinned =
+            opts.require_proof && bound_root.opened_here(dest_folder.handle(), dst_parent_os);
+        #[cfg(not(windows))]
+        let pinned = false;
+        let strong = pinned
+            || opts.require_proof && bound_root.strong_path_supported(siblings[0].dest_vpath);
         for (idx, item) in siblings.iter().enumerate() {
             if interrupted() {
                 break;
@@ -582,7 +597,7 @@ fn fast_copy_batch_siblings_inner(
                 continue;
             }
             #[cfg(windows)]
-            let res = copy_one_locked_small(&source_folder, &dest_folder, item, strong_before);
+            let res = copy_one_locked_small(&source_folder, &dest_folder, item, strong);
             #[cfg(not(windows))]
             let res = copy_one_direct_small(&item.source_os, &item.dest_os, item.dest_vpath);
             let hard_fail =
@@ -592,7 +607,7 @@ fn fast_copy_batch_siblings_inner(
                 break;
             }
         }
-        if strong_before && !bound_root.strong_path_supported(siblings[0].dest_vpath) {
+        if strong && !pinned && !bound_root.strong_path_supported(siblings[0].dest_vpath) {
             for report in outcomes.iter_mut().flatten().flatten() {
                 report.proof = None;
             }
@@ -1010,26 +1025,29 @@ fn read_small_source<R>(
         message: message.to_owned(),
     };
     let mut source = opened.map_err(|_| deferred("source open deferred to per-item path"))?;
-    let meta = source
-        .metadata()
-        .map_err(|_| deferred("source metadata deferred to per-item path"))?;
-    if meta.is_dir() || !meta.is_file() {
+    #[cfg(windows)]
+    let seen = helm_platform::locked_file::Source::of(&source);
+    #[cfg(not(windows))]
+    let seen = source.metadata();
+    let seen = seen.map_err(|_| deferred("source metadata deferred to per-item path"))?;
+    #[cfg(windows)]
+    let (len, regular, facts) = (seen.len, !seen.is_dir, seen.facts);
+    #[cfg(not(windows))]
+    let (len, regular, facts) = (seen.len(), seen.is_file(), FileFacts::of(&seen));
+    if !regular {
         return Err(deferred("non-regular source deferred to per-item path"));
     }
-    let len = meta.len();
     if len > WHOLE_FILE_MAX_BYTES {
         return Err(deferred("file exceeds small-file batch limit"));
     }
     #[cfg(windows)]
-    if helm_platform::locked_file::holds_more(&source, &meta)
-        || len > SMALL_FILE_PROOF_MAX_BYTES && !helm_platform::locked_file::is_plain(&source, &meta)
-    {
+    if seen.holds_more || len > SMALL_FILE_PROOF_MAX_BYTES && !seen.is_plain {
         return Err(deferred(HOLDS_MORE));
     }
     with_small_copy_buffer(len, |bytes| {
         read_sized(&mut source, len, source_os, bytes)?;
         drop(source);
-        write(FileFacts::of(&meta), bytes)
+        write(facts, bytes)
     })
 }
 

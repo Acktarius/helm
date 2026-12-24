@@ -59,7 +59,7 @@ pub fn is_local_drive_path(path: &Path) -> bool {
 }
 
 /// The drive letter a path names, upper-cased, if it names one.
-fn drive_letter(path: &Path) -> Option<u8> {
+pub(crate) fn drive_letter(path: &Path) -> Option<u8> {
     use std::path::{Component, Prefix};
 
     match path.components().next()? {

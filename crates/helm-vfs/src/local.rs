@@ -730,12 +730,10 @@ fn windows_plain_directory(mode: u32) -> bool {
     mode & FILE_ATTRIBUTE_DIRECTORY != 0 && mode & FILE_ATTRIBUTE_REPARSE_POINT == 0
 }
 
-/// ZIP and undo workers usually publish many consecutive siblings. Retain
-/// one shared-delete directory handle per worker and reserve the exact size
-/// during the exclusive create. A cached directory can have moved, so both
-/// callers verify the new handle's path and volume before writing any data.
+/// Create `path` exclusively with its exact size reserved. Both callers verify
+/// the new handle's path and volume before writing any data.
 #[cfg(windows)]
-fn create_locked_sibling(path: &Path, size: u64) -> Option<fs::File> {
+fn create_locked_sibling(path: &Path, size: u64) -> Option<helm_platform::locked_file::Unfinished> {
     // A worker can outlive its job. Do not retain a handle that pins
     // this folder against a rename after the file has been published.
     helm_platform::locked_file::Folder::open(path.parent()?)
@@ -1019,7 +1017,7 @@ impl BoundRoot {
     }
 
     #[cfg(windows)]
-    fn opened_here(&self, file: &fs::File, real: &Path) -> bool {
+    pub(crate) fn opened_here(&self, file: &fs::File, real: &Path) -> bool {
         self.ntfs
             && windows_plain_directory(self.accepted_directory.mode)
             && helm_platform::fs_no_follow::opened_in_place(file, real)

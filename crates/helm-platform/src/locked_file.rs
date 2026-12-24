@@ -30,17 +30,17 @@ use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_HIDDEN,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM,
     FILE_ATTRIBUTE_TEMPORARY, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
-    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
-    FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STREAM_INFO,
-    FILE_TRAVERSE, SYNCHRONIZE,
+    FILE_DISPOSITION_FLAG_ON_CLOSE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
+    FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_INFO_BY_HANDLE_CLASS,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_STREAM_INFO, FILE_TRAVERSE, SYNCHRONIZE,
 };
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FileEaInformation, NtCreateFile, NtQueryInformationFile, FILE_CREATE, FILE_DIRECTORY_FILE,
-    FILE_EA_INFORMATION, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_SEQUENTIAL_ONLY,
-    FILE_SYNCHRONOUS_IO_NONALERT,
+    FileEaInformation, NtCreateFile, NtQueryInformationFile, FILE_CREATE, FILE_DELETE_ON_CLOSE,
+    FILE_DIRECTORY_FILE, FILE_EA_INFORMATION, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
+    FILE_OPEN_REPARSE_POINT, FILE_SEQUENTIAL_ONLY, FILE_SYNCHRONOUS_IO_NONALERT,
 };
 use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, OBJ_CASE_INSENSITIVE, UNICODE_STRING};
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
@@ -71,12 +71,62 @@ fn set_delete_on_close(file: &File, delete: bool) -> io::Result<()> {
     set(file, FileDispositionInfo, &info)
 }
 
+/// Whether files on this drive can be made to delete themselves in the call that
+/// creates them, and told to stay later. Local NTFS can; elsewhere marking them
+/// takes a call of its own. Asked once per drive letter: another file system
+/// mounted in a folder below it only costs time, as [`finish`] then fails and
+/// the copy is made the ordinary way.
+fn made_self_deleting(folder: &File, path: &Path) -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    // 0 not asked yet, 1 yes, 2 no.
+    static DRIVES: [AtomicU8; 26] = [const { AtomicU8::new(0) }; 26];
+
+    let Some(slot) = crate::native_copy::drive_letter(path)
+        .and_then(|letter| letter.checked_sub(b'A'))
+        .and_then(|index| DRIVES.get(usize::from(index)))
+    else {
+        return false;
+    };
+    match slot.load(Ordering::Relaxed) {
+        0 => {
+            let can = crate::native_copy::is_local_drive_path(path)
+                && crate::fs_no_follow::volume_file_system(folder).is_ok_and(|name| name == "NTFS");
+            slot.store(if can { 1 } else { 2 }, Ordering::Relaxed);
+            can
+        }
+        known => known == 1,
+    }
+}
+
+/// A new file nobody else can open, which is gone once closed unless
+/// [`finish`] succeeds first.
+pub struct Unfinished {
+    file: File,
+    /// It was created to delete itself, rather than marked afterwards. Only
+    /// the matching call makes it stay.
+    made_self_deleting: bool,
+}
+
+impl std::ops::Deref for Unfinished {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.file
+    }
+}
+
+impl std::ops::DerefMut for Unfinished {
+    fn deref_mut(&mut self) -> &mut File {
+        &mut self.file
+    }
+}
+
 /// A folder held open while many of its files are read or made. Windows then
 /// looks up one name per file instead of the whole path. Until it is dropped
 /// nobody can rename, replace or delete the folder, so `path` stays its path.
 pub struct Folder {
     handle: File,
     path: PathBuf,
+    made_self_deleting: bool,
 }
 
 impl Folder {
@@ -87,6 +137,7 @@ impl Folder {
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
             .open(path)?;
         Ok(Self {
+            made_self_deleting: made_self_deleting(&handle, path),
             handle,
             path: path.to_owned(),
         })
@@ -105,10 +156,29 @@ impl Folder {
         )
     }
 
+    /// [`open_for_delete`] for the file or folder `name`.
+    pub fn open_for_delete(&self, name: &OsStr) -> io::Result<File> {
+        self.child(
+            name,
+            FILE_GENERIC_READ.0 | DELETE.0,
+            FILE_SHARE_READ,
+            0,
+            0,
+            FILE_OPEN,
+            FILE_OPEN_REPARSE_POINT,
+        )
+    }
+
+    /// The open folder itself, to check once where it is.
+    pub fn handle(&self) -> &File {
+        &self.handle
+    }
+
     /// Create the file `name`, which must not exist, locked and set to delete
     /// itself. With its final `size` known from the start, NTFS reserves the
     /// space together with the name, which saves a quarter of the time.
-    pub fn create_unfinished(&self, name: &OsStr, size: u64) -> io::Result<File> {
+    pub fn create_unfinished(&self, name: &OsStr, size: u64) -> io::Result<Unfinished> {
+        let made_self_deleting = self.made_self_deleting;
         let file = self.child(
             name,
             FILE_GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0 | DELETE.0,
@@ -116,14 +186,23 @@ impl Folder {
             size,
             UNFINISHED,
             FILE_CREATE,
-            FILE_NON_DIRECTORY_FILE,
+            if made_self_deleting {
+                FILE_NON_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE
+            } else {
+                FILE_NON_DIRECTORY_FILE
+            },
         )?;
-        if let Err(error) = set_delete_on_close(&file, true) {
-            drop(file);
-            let _ = std::fs::remove_file(self.path.join(name));
-            return Err(error);
+        if !made_self_deleting {
+            if let Err(error) = set_delete_on_close(&file, true) {
+                drop(file);
+                let _ = std::fs::remove_file(self.path.join(name));
+                return Err(error);
+            }
         }
-        Ok(file)
+        Ok(Unfinished {
+            file,
+            made_self_deleting,
+        })
     }
 
     /// Create the folder `name`, which must not exist, and keep it open.
@@ -200,19 +279,19 @@ impl Folder {
 
 /// Give a file from [`Folder::create_unfinished`] its time and flags and keep it. On an
 /// error it still deletes itself when the handle closes.
-pub fn finish(file: &File, facts: FileFacts) -> io::Result<()> {
+pub fn finish(file: &Unfinished, facts: FileFacts) -> io::Result<()> {
     let modified = facts.modified.ok_or(io::ErrorKind::Unsupported)?;
     finish_with_attributes(file, modified, facts.flags)
 }
 
 /// Publish newly generated bytes without inheriting a source file's attributes.
 /// Set the time explicitly so the undo proof remains valid across close.
-pub fn finish_new(file: &File) -> io::Result<()> {
+pub fn finish_new(file: &Unfinished) -> io::Result<()> {
     finish_with_attributes(file, std::time::SystemTime::now(), 0)
 }
 
 fn finish_with_attributes(
-    file: &File,
+    file: &Unfinished,
     modified: std::time::SystemTime,
     flags: u32,
 ) -> io::Result<()> {
@@ -235,7 +314,15 @@ fn finish_with_attributes(
         ..Default::default()
     };
     set(file, FileBasicInfo, &info)?;
-    set_delete_on_close(file, false)
+    if file.made_self_deleting {
+        // Without the delete flag this takes "delete on close" back.
+        let stay = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_ON_CLOSE,
+        };
+        set(file, FileDispositionInfoEx, &stay)
+    } else {
+        set_delete_on_close(file, false)
+    }
 }
 
 /// 100 ns ticks since 1601, as NTFS stores them.
@@ -271,11 +358,40 @@ pub fn discard_unfinished(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// What copying a small file needs to know about it, asked in one call.
+pub struct Source {
+    pub len: u64,
+    pub is_dir: bool,
+    pub facts: FileFacts,
+    /// It has something besides its bytes, as [`holds_more`] tells.
+    pub holds_more: bool,
+    /// As [`is_plain`] tells.
+    pub is_plain: bool,
+}
+
+impl Source {
+    pub fn of(file: &File) -> io::Result<Self> {
+        let all = crate::fs_no_follow::query_all(file)?;
+        let attributes = all.BasicInformation.FileAttributes;
+        let holds_more = attributes & FILE_ATTRIBUTE_ENCRYPTED.0 != 0
+            || all.EaInformation.EaSize != 0
+            || has_streams(file);
+        Ok(Self {
+            len: u64::try_from(all.StandardInformation.EndOfFile).unwrap_or(0),
+            is_dir: all.StandardInformation.Directory,
+            facts: FileFacts::of_windows(all.BasicInformation.LastWriteTime, attributes),
+            holds_more,
+            is_plain: attributes & SPECIAL == 0 && !holds_more,
+        })
+    }
+}
+
+const SPECIAL: u32 =
+    FILE_ATTRIBUTE_COMPRESSED.0 | FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_SPARSE_FILE.0;
+
 /// Whether writing the bytes of `file` anew gives the same file: it
 /// [`holds_more`] than them in no way, and has no compression or gaps.
 pub fn is_plain(file: &File, metadata: &std::fs::Metadata) -> bool {
-    const SPECIAL: u32 =
-        FILE_ATTRIBUTE_COMPRESSED.0 | FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_SPARSE_FILE.0;
     metadata.file_attributes() & SPECIAL == 0 && !holds_more(file, metadata)
 }
 
@@ -284,9 +400,26 @@ pub fn is_plain(file: &File, metadata: &std::fs::Metadata) -> bool {
 /// attributes (Linux on Windows keeps permissions there), or encryption.
 /// `true` when that cannot be told.
 pub fn holds_more(file: &File, metadata: &std::fs::Metadata) -> bool {
-    if metadata.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED.0 != 0 {
+    if metadata.file_attributes() & FILE_ATTRIBUTE_ENCRYPTED.0 != 0 || has_streams(file) {
         return true;
     }
+    let mut status = IO_STATUS_BLOCK::default();
+    let mut extended = FILE_EA_INFORMATION { EaSize: 1 };
+    // SAFETY: the handle is open, and the buffer matches `FileEaInformation`.
+    let answered = unsafe {
+        NtQueryInformationFile(
+            file.as_raw_handle(),
+            &mut status,
+            std::ptr::from_mut(&mut extended).cast(),
+            std::mem::size_of::<FILE_EA_INFORMATION>() as u32,
+            FileEaInformation,
+        )
+    };
+    answered != 0 || extended.EaSize != 0
+}
+
+/// Whether the file has a named stream besides its bytes, or that cannot be told.
+fn has_streams(file: &File) -> bool {
     // Room for the one record of the unnamed stream; a second one adds more
     // than fits or is linked from the first.
     #[repr(C)]
@@ -306,24 +439,10 @@ pub fn holds_more(file: &File, metadata: &std::fs::Metadata) -> bool {
         )
     };
     match listed {
-        Ok(()) if stream.info.NextEntryOffset == 0 => {}
+        Ok(()) => stream.info.NextEntryOffset != 0,
         // FAT and exFAT keep no streams and refuse the question.
-        Err(error) if [1, 50, 87].contains(&(error.code().0 & 0xffff)) => {}
-        _ => return true,
+        Err(error) => ![1, 50, 87].contains(&(error.code().0 & 0xffff)),
     }
-    let mut status = IO_STATUS_BLOCK::default();
-    let mut extended = FILE_EA_INFORMATION { EaSize: 1 };
-    // SAFETY: the handle is open, and the buffer matches `FileEaInformation`.
-    let answered = unsafe {
-        NtQueryInformationFile(
-            file.as_raw_handle(),
-            &mut status,
-            std::ptr::from_mut(&mut extended).cast(),
-            std::mem::size_of::<FILE_EA_INFORMATION>() as u32,
-            FileEaInformation,
-        )
-    };
-    answered != 0 || extended.EaSize != 0
 }
 
 /// Open the file or folder at `path` for reading and deleting while nobody else
@@ -356,7 +475,7 @@ mod tests {
     use super::*;
     use std::io::Write as _;
 
-    fn create_unfinished(path: &Path) -> io::Result<File> {
+    fn create_unfinished(path: &Path) -> io::Result<Unfinished> {
         Folder::open(path.parent().unwrap())?.create_unfinished(path.file_name().unwrap(), 5)
     }
 
@@ -381,6 +500,54 @@ mod tests {
         assert!(!plain(), "the mark of a downloaded file");
         std::fs::remove_file(&mark).unwrap();
         assert!(plain());
+    }
+
+    /// Drives that cannot make a self-deleting file in one call mark it after.
+    #[test]
+    fn a_file_marked_after_creation_behaves_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut folder = Folder::open(dir.path()).unwrap();
+        for in_one_call in [folder.made_self_deleting, false] {
+            folder.made_self_deleting = in_one_call;
+            let [gone, kept] = ["gone", "kept"].map(|name| {
+                let mut file = folder.create_unfinished(OsStr::new(name), 5).unwrap();
+                file.write_all(b"whole").unwrap();
+                file
+            });
+            finish(&kept, facts(dir.path())).unwrap();
+            drop((gone, kept));
+            assert!(!dir.path().join("gone").exists());
+            assert_eq!(std::fs::read(dir.path().join("kept")).unwrap(), b"whole");
+            std::fs::remove_file(dir.path().join("kept")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_source_is_told_apart_in_one_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source");
+        std::fs::write(&path, b"bytes").unwrap();
+        let old = std::time::UNIX_EPOCH - std::time::Duration::from_millis(1_234_567);
+        for modified in [old, std::time::SystemTime::now()] {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap();
+            file.set_modified(modified).unwrap();
+            let (seen, meta) = (Source::of(&file).unwrap(), file.metadata().unwrap());
+            assert_eq!((seen.len, seen.is_dir), (5, false));
+            assert_eq!(seen.facts.modified, meta.modified().ok());
+            assert_eq!(seen.facts.flags, FileFacts::of(&meta).flags);
+            assert!(seen.is_plain && !seen.holds_more);
+        }
+        std::fs::write(dir.path().join("source:mark"), b"x").unwrap();
+        let seen = Source::of(&File::open(&path).unwrap()).unwrap();
+        assert!(seen.holds_more && !seen.is_plain);
+        let folder = Folder::open(dir.path()).unwrap();
+        assert!(Source::of(folder.handle()).unwrap().is_dir);
+        delete_open(folder.open_for_delete(OsStr::new("source")).unwrap()).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]
