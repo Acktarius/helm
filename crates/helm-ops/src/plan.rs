@@ -283,6 +283,34 @@ fn scan_until_inner(
                 }
                 shared.add_to(&mut items, &mut removals);
                 items.append(&mut removals);
+            } else {
+                // Folders that meet one of the same name are merged together, so
+                // that their files share groups too.
+                let mut merges = MoveSteps::default();
+                items.retain(|item| {
+                    let steps = item
+                        .source()
+                        .filter(|_| item.merges_folder() && !stop())
+                        .and_then(|source| {
+                            merge_by_name(
+                                provider,
+                                sync_provider,
+                                source,
+                                item.target(),
+                                stop,
+                                sync_stop,
+                            )
+                        });
+                    // One that cannot be read stays a move: running it reports.
+                    match steps {
+                        Some(Ok(steps)) => {
+                            merges.append(steps);
+                            false
+                        }
+                        _ => true,
+                    }
+                });
+                items.append(&mut merges.into_items());
             }
         }
         JobRequest::CopyTo { source, target } => scan_exact_transfer(
@@ -2222,20 +2250,42 @@ pub(crate) fn expand_move(
     .map(MoveSteps::into_items)
 }
 
-/// Merge a folder into the one that has its name already. On one drive nothing
-/// is copied: files move by name, and so does a whole folder that the target
-/// does not have. The emptied folders are removed last.
+/// Merge a folder into the one that has its name already.
 pub(crate) fn expand_merge(
     provider: &dyn VfsProvider,
     source: &VPath,
     target: &VPath,
 ) -> std::result::Result<Vec<PlanItem>, Vec<ScanError>> {
-    let by = if provider.may_move_by_name(source, target) {
-        MoveBy::Name
-    } else {
-        MoveBy::Copy
-    };
-    move_steps(provider, None, source, target, None, by, &|| false, None).map(MoveSteps::into_items)
+    match merge_by_name(provider, None, source, target, &|| false, None) {
+        Some(steps) => steps.map(MoveSteps::into_items),
+        None => expand_move(provider, source, target),
+    }
+}
+
+/// On one drive a merge copies nothing: files move by name, and so does a whole
+/// folder that the target does not have. The folders this empties go last; one
+/// that still holds something, because it was skipped, stays. `None` when the
+/// two are not on one drive.
+fn merge_by_name(
+    provider: &dyn VfsProvider,
+    sync_provider: Option<&(dyn VfsProvider + Send + Sync)>,
+    source: &VPath,
+    target: &VPath,
+    stop: &dyn Fn() -> bool,
+    sync_stop: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Option<std::result::Result<MoveSteps, Vec<ScanError>>> {
+    provider.may_move_by_name(source, target).then(|| {
+        move_steps(
+            provider,
+            sync_provider,
+            source,
+            target,
+            None,
+            MoveBy::Name,
+            stop,
+            sync_stop,
+        )
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2385,9 +2435,16 @@ fn move_steps(
     }
 
     let target_absent = occupant.is_none();
-    let folder =
-        PlanItem::ensure_dir(target.clone()).with_folder_mode(provider.folder_mode(source));
-    steps.folder(0, collided(folder, occupant), source.clone(), size);
+    let emptied = |source: &VPath, target: &VPath| {
+        PlanItem::remove_empty_source_dir(source.clone()).with_move_destination(target.clone())
+    };
+    if by == MoveBy::Name {
+        steps.level(0).folder_removals.push(emptied(source, target));
+    } else {
+        let folder =
+            PlanItem::ensure_dir(target.clone()).with_folder_mode(provider.folder_mode(source));
+        steps.folder(0, collided(folder, occupant), source.clone(), size);
+    }
 
     let mut level = vec![(source.clone(), target.clone(), target_absent)];
     let mut depth = 1;
@@ -2423,6 +2480,12 @@ fn move_steps(
                         step = step.as_directory();
                     }
                     steps.level(depth).copies.push(collided(step, occupant));
+                    continue;
+                }
+                if by == MoveBy::Name {
+                    let removal = emptied(&child_source, &child_target);
+                    steps.level(depth).folder_removals.push(removal);
+                    next_level.push((child_source, child_target, false));
                     continue;
                 }
                 match entry.metadata.file_type {

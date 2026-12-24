@@ -4640,7 +4640,13 @@ fn resolve_cross_volume_removals(
             }
         } else {
             let created_proof = dest_index.dir_proofs.get(&destination).copied();
+            // A merge by name goes into a folder that was there before.
+            let merged = record
+                .items
+                .get(index)
+                .is_some_and(|item| item.action() == crate::ItemAction::RemoveEmptySourceDir);
             let dir_step_present = created_proof.is_some()
+                || merged
                 || dest_index
                     .dir_step_first_index
                     .get(&destination)
@@ -9689,16 +9695,18 @@ fn batch_kind(record: &JobRecord, item: &PlanItem) -> Option<BatchKind> {
             Some(BatchKind::FileWork)
         }
         crate::ItemAction::Remove if !item.is_directory_step() => Some(BatchKind::RemoveFile),
-        crate::ItemAction::Remove if item.is_directory_step() => Some(BatchKind::RemoveDir),
+        crate::ItemAction::Remove | crate::ItemAction::RemoveEmptySourceDir
+            if item.is_directory_step() =>
+        {
+            Some(BatchKind::RemoveDir)
+        }
         crate::ItemAction::EnsureDir if item.collision().is_none() => Some(BatchKind::EnsureDir),
         crate::ItemAction::MoveEntry
             if !record.disable_move_batching
                 && !matches!(record.spec.request, JobRequest::MultiRename { .. })
                 && settled
                 // A folder meeting a folder becomes many steps instead.
-                && !item
-                    .collision()
-                    .is_some_and(|found| matches!(found.existing, helm_vfs::FileType::Dir)) =>
+                && !item.merges_folder() =>
         {
             Some(BatchKind::Move)
         }
@@ -13131,6 +13139,11 @@ fn delete_batch_step(
 
     let stop_on_error = error_policy != helm_api::ErrorPolicy::Continue;
     let guarded = items.first().is_some_and(PlanItem::is_guarded);
+    // The folders that a move emptied, or did not.
+    let after_move = guarded
+        || items
+            .first()
+            .is_some_and(|item| item.action() == crate::ItemAction::RemoveEmptySourceDir);
     let slices = Arc::new(partition_delete_slices(&items));
     let indices = Arc::new(indices);
     let items = Arc::new(items);
@@ -13187,7 +13200,7 @@ fn delete_batch_step(
                 let mut results = shared.provider.delete_batch(
                     &slice_paths,
                     mode,
-                    stop_on_error && !guarded,
+                    stop_on_error && !after_move,
                     &|| halt.load(Ordering::SeqCst) || control.interrupted(),
                 );
                 if guarded {
@@ -13202,10 +13215,15 @@ fn delete_batch_step(
                 }
                 let has_errors = results.iter().any(|res| matches!(res, Some(Err(_))));
                 let settle_identity =
-                    (guarded || has_errors).then(|| cache.validated_identity(&shared));
+                    (after_move || has_errors).then(|| cache.validated_identity(&shared));
 
-                let mut journal_rows: Vec<(usize, ItemOutcome, u64, JobUndoFacts)> =
-                    Vec::with_capacity(slice.len());
+                let mut journal_rows: Vec<(
+                    usize,
+                    ItemOutcome,
+                    u64,
+                    JobUndoFacts,
+                    Option<crate::journal::TransferOutcome>,
+                )> = Vec::with_capacity(slice.len());
                 let mut pending_failures: Vec<PendingFailure> = Vec::new();
 
                 let event = {
@@ -13240,7 +13258,7 @@ fn delete_batch_step(
                             continue;
                         };
                         match res {
-                            Ok(()) if !guarded => {
+                            Ok(()) if !after_move => {
                                 let bytes = item.bytes();
                                 let reason = if record.undo_facts.unavailable_reasons.is_empty() {
                                     let msg = format!(
@@ -13274,12 +13292,12 @@ fn delete_batch_step(
                                     unavailable_reasons: reason,
                                     ..Default::default()
                                 };
-                                journal_rows.push((index, ItemOutcome::Done, bytes, facts));
+                                journal_rows.push((index, ItemOutcome::Done, bytes, facts, None));
                             }
                             res => {
                                 let failed = res.is_err();
                                 let outcome = match res {
-                                    Err(err) if !guarded => Executed::Failed(err),
+                                    Err(err) if !after_move => Executed::Failed(err),
                                     res => crate::runner::settle_removal(item, res),
                                 };
                                 let identity = settle_identity
@@ -13303,7 +13321,13 @@ fn delete_batch_step(
                                     halt.store(true, Ordering::SeqCst);
                                 }
                                 for (finished_idx, outcome, bytes, facts) in settled.finished {
-                                    journal_rows.push((finished_idx, outcome, bytes, facts));
+                                    journal_rows.push((
+                                        finished_idx,
+                                        outcome,
+                                        bytes,
+                                        facts,
+                                        settled.transfer.clone().filter(|_| finished_idx == index),
+                                    ));
                                 }
                                 if let Some(failure) = settled.failure {
                                     pending_failures.push(failure);
@@ -13318,16 +13342,18 @@ fn delete_batch_step(
                 if !journal_rows.is_empty() {
                     let entries: Vec<FinishedBatchEntry<'_>> = journal_rows
                         .iter()
-                        .map(|(finished_idx, outcome, bytes, facts)| FinishedBatchEntry {
-                            index: *finished_idx,
-                            outcome: *outcome,
-                            bytes: *bytes,
-                            effects: &facts.effects,
-                            unavailable_reasons: &facts.unavailable_reasons,
-                            transfer: None,
-                            trash_failure: None,
-                            recreated_parents: &[],
-                        })
+                        .map(
+                            |(finished_idx, outcome, bytes, facts, transfer)| FinishedBatchEntry {
+                                index: *finished_idx,
+                                outcome: *outcome,
+                                bytes: *bytes,
+                                effects: &facts.effects,
+                                unavailable_reasons: &facts.unavailable_reasons,
+                                transfer: transfer.as_ref(),
+                                trash_failure: None,
+                                recreated_parents: &[],
+                            },
+                        )
                         .collect();
                     if let Err(err) = journal_write(&shared, |journal| {
                         journal.finished_batch(JobId::new(id), &entries)

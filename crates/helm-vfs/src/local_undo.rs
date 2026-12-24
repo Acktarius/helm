@@ -1644,29 +1644,6 @@ pub(crate) fn create_or_validate_marker(
     }
 }
 
-/// Rename an open file, one at a time within a folder. NTFS lets only one
-/// rename at a time change a folder, and the ones that wait for it there lose
-/// far more time than they would lose here.
-#[cfg(windows)]
-pub(crate) fn rename_in_turn(file: &fs::File, from: &Path, to: &Path) -> std::io::Result<()> {
-    use std::hash::{Hash as _, Hasher as _};
-    use std::sync::{Mutex, PoisonError};
-
-    // Two folders may share a turn: that costs a little time only.
-    static TURNS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
-    let turn = |path: &Path| {
-        let mut hasher = std::hash::DefaultHasher::new();
-        path.parent().hash(&mut hasher);
-        (hasher.finish() % 64) as usize
-    };
-    let (from, target) = (turn(from), turn(to));
-    let take = |turn: usize| TURNS[turn].lock().unwrap_or_else(PoisonError::into_inner);
-    // Always in the same order, so that no two renames wait for each other.
-    let _first = take(from.min(target));
-    let _second = (from != target).then(|| take(from.max(target)));
-    helm_platform::rename_open_handle_no_replace(file, to)
-}
-
 /// Write the marker of a backup again when a power cut kept its name but lost
 /// some of its content: cut short, or zeros in place of data. Every byte that is
 /// there must be the one that belongs there.
@@ -1782,14 +1759,23 @@ impl StashedFile {
         Some(stashed)
     }
 
+    /// The folder that holds the file and its backup.
+    pub(crate) fn folder(&self) -> Option<&Path> {
+        self.real.parent()
+    }
+
     /// Drop the marker; the file was not touched.
     pub(crate) fn forget(self) {
         drop(self.marker);
         let _ = fs::remove_file(&self.paths.marker);
     }
 
-    /// Open the backup of a file, once its marker shows that it is the one meant
-    /// and that it lies where it was put. `None` leaves both to the ordinary way.
+    /// Open the backup of a file, once its marker shows that it is the one meant.
+    /// `None` leaves it to the ordinary way.
+    ///
+    /// The identity in the marker holds the file ID, so it cannot be another
+    /// file. That makes the identity of its folder, which is slow to look up
+    /// while files in it change, say nothing new.
     pub(crate) fn find(real: &Path, dest: &VPath, tag: &UndoBackupTag) -> Option<Self> {
         let paths = backup_paths(real, dest, tag).ok()?;
         let content = fs::read(&paths.marker).ok()?;
@@ -1799,7 +1785,6 @@ impl StashedFile {
         if !marker_record_matches_logical(&record, &paths, dest)
             || record.cheap_identity != identity
             || record.fingerprint != file_backup_fingerprint(&identity)
-            || record.parent_identity != parent_directory_identity(&paths.backup)?
         {
             return None;
         }
@@ -1819,7 +1804,7 @@ impl StashedFile {
 
     /// Give the file its own name back, which must be free by now.
     pub(crate) fn put_back(self) -> std::io::Result<()> {
-        rename_in_turn(&self.file, &self.paths.backup, &self.real)?;
+        helm_platform::rename_open_handle_no_replace(&self.file, &self.real)?;
         self.forget();
         Ok(())
     }
@@ -1838,8 +1823,10 @@ impl StashedFile {
 
     /// Rename the file to its private name. `false` leaves it under its own.
     pub(crate) fn set_aside(self) -> bool {
+        use helm_platform::rename_open_handle_no_replace as rename;
+
         if !helm_platform::fs_no_follow::opened_in_place(&self.file, &self.real)
-            || rename_in_turn(&self.file, &self.real, &self.paths.backup).is_err()
+            || rename(&self.file, &self.paths.backup).is_err()
         {
             self.forget();
             return false;
@@ -1852,7 +1839,7 @@ impl StashedFile {
         }
         // If its own name was taken meanwhile, the backup and its marker stay,
         // and the ordinary way reports what it finds.
-        if rename_in_turn(&self.file, &self.paths.backup, &self.real).is_ok() {
+        if rename(&self.file, &self.real).is_ok() {
             self.forget();
         }
         false

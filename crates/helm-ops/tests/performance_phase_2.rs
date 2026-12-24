@@ -682,6 +682,8 @@ fn merging_folders_on_one_drive_moves_by_name_and_undoes() {
             }
         }
         write("from/pics/top.txt".into(), "top");
+        write("from/more/file.txt".into(), "more");
+        write("to/more/there.txt".into(), "there");
         write("to/pics/there.txt".into(), "there");
         std::fs::create_dir(root.path().join("from/pics/empty")).expect("empty");
         let local = LocalProvider::new(root.path().to_path_buf());
@@ -690,7 +692,7 @@ fn merging_folders_on_one_drive_moves_by_name_and_undoes() {
         let job = engine
             .submit(JobSpec::new(
                 JobRequest::Move {
-                    sources: vec![vp("/from/pics")],
+                    sources: vec![vp("/from/pics"), vp("/from/more")],
                     destination: vp("/to"),
                 },
                 policy,
@@ -719,15 +721,15 @@ fn merging_folders_on_one_drive_moves_by_name_and_undoes() {
         assert_eq!(read("to/pics/there.txt".into()).as_deref(), Some("there"));
         assert!(root.path().join("to/pics/empty").is_dir());
         assert_eq!(root.path().join("from/pics").exists(), policy == Skip);
+        // Nothing was skipped in this one.
+        assert!(!root.path().join("from/more").exists());
 
+        // Planned as moves up front: 40 files, `top.txt`, `only` and `empty` as
+        // they are, `file.txt`, and the three folders that this empties.
         let journal = std::fs::read_to_string(queue.path().join("queue.jsonl")).expect("journal");
-        let expanded = journal
-            .lines()
-            .find(|line| line.starts_with("{\"Expanded\""))
-            .expect("one move became many steps");
-        assert!(!expanded.contains("CopyFile"), "{policy:?}: {expanded}");
-        // 40 files, `top.txt`, `only` and `empty` as they are.
-        assert_eq!(expanded.matches("\"MoveEntry\"").count(), 43, "{policy:?}");
+        assert!(!journal.contains("CopyFile"), "{policy:?}");
+        assert!(!journal.contains("{\"Expanded\""), "{policy:?}");
+        assert_eq!(engine.job(job).expect("job").progress.items_total, 47);
 
         let undo = engine
             .submit_undo()

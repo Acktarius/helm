@@ -1151,10 +1151,10 @@ pub(crate) fn acquire_mutation_lock(lock: &RootMutationLock) -> Result<MutationG
     })
 }
 
-/// The folders in which [`LocalProvider::rename_batch`] is renaming files
-/// right now. NTFS lets one thread at a time change a folder's names, and
-/// threads that queue for it make renames ten to twenty times slower than one
-/// thread alone, so a second one waits here. Different folders do not wait.
+/// The folders in which files are being renamed right now. NTFS lets one thread
+/// at a time change a folder's names, and threads that queue for it make
+/// renames ten to twenty times slower than one thread alone, so a second one
+/// waits here. Different folders do not wait. Taken before the mutation lock.
 #[cfg(windows)]
 struct RenamingFolders([PathBuf; 2]);
 
@@ -2397,26 +2397,46 @@ impl LocalProvider {
     /// explain.
     #[cfg(windows)]
     fn stash_files_together(&self, entries: &[(&VPath, &UndoBackupTag)]) -> Option<Vec<bool>> {
-        use crate::local_undo::StashedFile;
-
         let bound_root = self
             .bind_root()
             .ok()
             .filter(|root| root.ntfs && self.capabilities().undo_backup)?;
+        let folder = |dest: &VPath| {
+            let (_, folder) = dest.segments().split_last()?;
+            Some(folder.to_vec())
+        };
+        let mut aside = Vec::with_capacity(entries.len());
+        for entries in entries.chunk_by(|(a, _), (b, _)| folder(a) == folder(b)) {
+            aside.extend(
+                self.stash_in_folder(&bound_root, entries)
+                    .unwrap_or_else(|| vec![false; entries.len()]),
+            );
+        }
+        Some(aside)
+    }
+
+    /// [`Self::stash_files_together`] for files in one folder.
+    #[cfg(windows)]
+    fn stash_in_folder(
+        &self,
+        bound_root: &BoundRoot,
+        entries: &[(&VPath, &UndoBackupTag)],
+    ) -> Option<Vec<bool>> {
+        use crate::local_undo::StashedFile;
+
+        let (first, _) = entries.first()?;
+        let real = bound_root.resolve(first).ok()?;
+        let _folder = RenamingFolders::wait_for(real.parent()?, real.parent()?);
         let _guard = self.lock_mutations_shared().ok()?;
         bound_root.revalidate().ok()?;
-        let mut parents = std::collections::HashMap::new();
+        if !bound_root.strong_path_supported(first) {
+            return None;
+        }
+        let parent = physical_parent_identity(&real)?;
         let files: Vec<Option<StashedFile>> = entries
             .iter()
             .map(|(dest, tag)| {
-                let (_, parent) = dest.segments().split_last()?;
                 let real = bound_root.resolve(dest).ok()?;
-                let parent = (*parents.entry(parent).or_insert_with(|| {
-                    bound_root
-                        .strong_path_supported(dest)
-                        .then(|| physical_parent_identity(&real))
-                        .flatten()
-                }))?;
                 StashedFile::mark(&real, dest, tag, parent)
             })
             .collect();
@@ -2959,6 +2979,7 @@ impl LocalProvider {
         }
         let bound_root = self.bind_root().ok().filter(|root| root.ntfs)?;
         let (real_from, real_to) = (bound_root.resolve(from).ok()?, bound_root.resolve(to).ok()?);
+        let _folders = RenamingFolders::wait_for(real_from.parent()?, real_to.parent()?);
         // Shared, like a group of renames: the open entry is the checked one, and
         // it takes a free name only.
         let _guard = self.lock_mutations_shared().ok()?;
@@ -2971,7 +2992,7 @@ impl LocalProvider {
         {
             return None;
         }
-        crate::local_undo::rename_in_turn(&entry, &real_from, &real_to).ok()
+        helm_platform::rename_open_handle_no_replace(&entry, &real_to).ok()
     }
 
     /// Undo a plain small move while the checked source cannot be written,
@@ -3081,6 +3102,7 @@ impl LocalProvider {
     ) -> Option<Result<()>> {
         let (bound_root, real, entry) =
             self.lock_if_proof_matches(dest, DeleteMode::Single, proof)?;
+        let _folder = RenamingFolders::wait_for(real.parent()?, real.parent()?);
         let _guard = self.lock_mutations_shared().ok()?;
         bound_root.revalidate().ok()?;
         let stashed = crate::local_undo::StashedFile::find(&real, dest, backup)?;
@@ -4371,6 +4393,7 @@ impl VfsProvider for LocalProvider {
     fn restore_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {
         #[cfg(windows)]
         if let Some((bound_root, stashed)) = self.backup_in_place(dest, tag) {
+            let _folder = stashed.folder().map(|at| RenamingFolders::wait_for(at, at));
             let _guard = self.lock_mutations_shared()?;
             bound_root.revalidate()?;
             return stashed
@@ -4384,6 +4407,7 @@ impl VfsProvider for LocalProvider {
     fn discard_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {
         #[cfg(windows)]
         if let Some((bound_root, stashed)) = self.backup_in_place(dest, tag) {
+            let _folder = stashed.folder().map(|at| RenamingFolders::wait_for(at, at));
             let _guard = self.lock_mutations_shared()?;
             bound_root.revalidate()?;
             if stashed.discard() {
@@ -5000,7 +5024,7 @@ impl VfsProvider for LocalProvider {
                         }));
                         continue;
                     }
-                    let rename_res = crate::local_undo::rename_in_turn(&file, &real_from, &real_to);
+                    let rename_res = helm_platform::rename_open_handle_no_replace(&file, &real_to);
                     drop(file);
                     match rename_res {
                         Ok(()) => {

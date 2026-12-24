@@ -13,7 +13,7 @@ struct TransientRead {
     publish_failure: Arc<AtomicBool>,
     fast_mode: AtomicU8,
     fast_calls: AtomicUsize,
-    list_failure: AtomicBool,
+    list_failures: AtomicUsize,
     atomic_publish: AtomicBool,
     path_failure: AtomicBool,
 }
@@ -26,7 +26,7 @@ impl TransientRead {
             publish_failure: Arc::new(AtomicBool::new(false)),
             fast_mode: AtomicU8::new(0),
             fast_calls: AtomicUsize::new(0),
-            list_failure: AtomicBool::new(false),
+            list_failures: AtomicUsize::new(0),
             atomic_publish: AtomicBool::new(true),
             path_failure: AtomicBool::new(false),
         }
@@ -71,7 +71,13 @@ impl VfsProvider for TransientRead {
         path: &VPath,
         opts: helm_vfs::ListOptions,
     ) -> helm_vfs::Result<helm_vfs::ListingStream> {
-        if path == &vp("/tree/x") && self.list_failure.swap(false, Ordering::SeqCst) {
+        let fails = |left: usize| left.checked_sub(1);
+        if path == &vp("/tree/x")
+            && self
+                .list_failures
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, fails)
+                .is_ok()
+        {
             return Err(VfsError::Other {
                 message: "transient expansion scan failure before child work".into(),
             });
@@ -937,7 +943,8 @@ fn failure_decision_move_expansion_scan_retries_only_its_unstarted_item() {
             .build(),
     );
     let provider = Arc::new(TransientRead::new(vfs.clone()));
-    provider.list_failure.store(true, Ordering::SeqCst);
+    // Once while it is planned, which leaves the move whole, and once while it runs.
+    provider.list_failures.store(2, Ordering::SeqCst);
     let engine = Engine::new(provider, |_| {});
     let id = engine
         .submit(

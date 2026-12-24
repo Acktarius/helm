@@ -1931,21 +1931,12 @@ pub(crate) fn settle_removal(item: &PlanItem, removed: Result<(), VfsError>) -> 
     match removed {
         Ok(()) => Executed::Done {
             bytes: item.bytes(),
-            mutations: if item.is_guarded() {
-                if let Some(destination) = item.move_destination() {
-                    vec![ItemMutation::CrossVolumeSourceRemoved {
-                        source: item.target().clone(),
-                        destination: destination.clone(),
-                        is_dir: item.is_directory_step(),
-                    }]
-                } else {
-                    vec![ItemMutation::Irreversible {
-                        reason: format!(
-                            "{} was permanently deleted and has no inverse",
-                            item.target().display()
-                        ),
-                    }]
-                }
+            mutations: if let Some(destination) = item.move_destination() {
+                vec![ItemMutation::CrossVolumeSourceRemoved {
+                    source: item.target().clone(),
+                    destination: destination.clone(),
+                    is_dir: item.is_directory_step(),
+                }]
             } else {
                 vec![ItemMutation::Irreversible {
                     reason: format!(

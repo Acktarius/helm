@@ -1288,6 +1288,16 @@ impl PlanItem {
         }
     }
 
+    /// Whether this moves a folder onto one that has its name already.
+    pub(crate) fn merges_folder(&self) -> bool {
+        self.action == ItemAction::MoveEntry
+            && self.is_dir
+            && self
+                .collision
+                .as_ref()
+                .is_some_and(|found| matches!(found.existing, FileType::Dir))
+    }
+
     /// What the scan found already occupying [`Self::target`], if anything.
     ///
     /// Advisory, never authoritative: the filesystem moves between the scan
