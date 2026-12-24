@@ -231,17 +231,18 @@ fn ready_plan(
             reason: foreign_provider(direction),
         });
     }
-    preflight_reverse_plan_with_trash(&plan, provider_identity, &*shared.provider, &*shared.trash)
-        .map_err(|source| UndoSubmitError::Preflight {
-            target: reverse_preflight_target(&plan, &source),
-            source,
-        })?;
+    // Before the checks, which are faster in different folders too.
     let plan =
         if cfg!(windows) && direction == Direction::Undo && shared.provider.parallel_items() > 1 {
             plan.spread_moves()
         } else {
             plan
         };
+    preflight_reverse_plan_with_trash(&plan, provider_identity, &*shared.provider, &*shared.trash)
+        .map_err(|source| UndoSubmitError::Preflight {
+            target: reverse_preflight_target(&plan, &source),
+            source,
+        })?;
     Ok((receipt, plan))
 }
 

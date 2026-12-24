@@ -2979,11 +2979,6 @@ impl LocalProvider {
         }
         let bound_root = self.bind_root().ok().filter(|root| root.ntfs)?;
         let (real_from, real_to) = (bound_root.resolve(from).ok()?, bound_root.resolve(to).ok()?);
-        let _folders = RenamingFolders::wait_for(real_from.parent()?, real_to.parent()?);
-        // Shared, like a group of renames: the open entry is the checked one, and
-        // it takes a free name only.
-        let _guard = self.lock_mutations_shared().ok()?;
-        bound_root.revalidate().ok()?;
         let (entry, _, current) = helm_platform::fs_no_follow::open_for_rename(&real_from).ok()?;
         let current = current.filter(|id| id[0] == bound_root.accepted_directory.device)?;
         if !same_relocated_entry(&windows_relocation_token(current), identity)
@@ -2992,6 +2987,11 @@ impl LocalProvider {
         {
             return None;
         }
+        let _folders = RenamingFolders::wait_for(real_from.parent()?, real_to.parent()?);
+        // Shared, like a group of renames: the open entry is the checked one, and
+        // it takes a free name only.
+        let _guard = self.lock_mutations_shared().ok()?;
+        bound_root.revalidate().ok()?;
         helm_platform::rename_open_handle_no_replace(&entry, &real_to).ok()
     }
 

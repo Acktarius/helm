@@ -1,6 +1,7 @@
 //! Planning and execution for one receipt's inverse effects.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
 
 use helm_platform::trash::{Trash, TrashReceipt, TrashRestoreError};
 use helm_vfs::{
@@ -556,6 +557,7 @@ impl RelocationFacts {
         item: &ReversePlanItem,
         recreated: &HashSet<&VPath>,
         provider: &dyn VfsProvider,
+        supported: &Mutex<HashSet<(VPath, VPath, String)>>,
     ) -> Option<Self> {
         let ReversePlanItem::Relocate {
             source,
@@ -574,8 +576,22 @@ impl RelocationFacts {
             place = parent;
             parent = crate::redo::parent(&place);
         }
+        // The answer depends on the two folders and on the kind of entry, and
+        // checking each folder on the way to them is slow.
+        let kind = identity.as_str().split(':').next().unwrap_or_default();
+        let folders = (
+            crate::redo::parent(source.path()),
+            crate::redo::parent(&place),
+            kind.to_owned(),
+        );
+        let lock = || supported.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = lock().contains(&folders);
+        let is_supported = known || provider.supports_guarded_relocation(source.path(), &place);
+        if is_supported && !known {
+            lock().insert(folders);
+        }
         Some(Self {
-            supported: provider.supports_guarded_relocation(source.path(), &place),
+            supported: is_supported,
             identity: provider.inspect_relocation_identity(source.path(), identity.as_str()),
             destination: provider.metadata(destination.path()).map(drop),
         })
@@ -822,10 +838,11 @@ fn preflight_reverse_plan_impl(
             _ => None,
         })
         .collect();
+    let supported = Mutex::default();
     let mut found = crate::workers::run_side_by_side(
         readers.width,
         plan.items(),
-        |_, item| RelocationFacts::look(item, &recreated, provider),
+        |_, item| RelocationFacts::look(item, &recreated, provider, &supported),
         |_| false,
         || false,
     )

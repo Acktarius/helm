@@ -1723,6 +1723,7 @@ impl StashedFile {
         parent_identity: [u8; 16],
     ) -> Option<Self> {
         use std::io::Write as _;
+        use std::os::windows::fs::OpenOptionsExt as _;
 
         let (file, _, _) = helm_platform::fs_no_follow::open_for_rename(real).ok()?;
         if !file.metadata().ok()?.is_file()
@@ -1739,8 +1740,11 @@ impl StashedFile {
             &identity,
             &parent_identity,
         );
+        // Able to delete it again through the same handle.
+        const WRITE_AND_DELETE: u32 = 0x4000_0000 | 0x0001_0000;
         let mut marker = fs::OpenOptions::new()
             .write(true)
+            .access_mode(WRITE_AND_DELETE)
             .create_new(true)
             .open(&paths.marker)
             .ok()?;
@@ -1766,8 +1770,9 @@ impl StashedFile {
 
     /// Drop the marker; the file was not touched.
     pub(crate) fn forget(self) {
-        drop(self.marker);
-        let _ = fs::remove_file(&self.paths.marker);
+        if helm_platform::locked_file::delete_open(self.marker).is_err() {
+            let _ = fs::remove_file(&self.paths.marker);
+        }
     }
 
     /// Open the backup of a file, once its marker shows that it is the one meant.
@@ -1778,7 +1783,9 @@ impl StashedFile {
     /// while files in it change, say nothing new.
     pub(crate) fn find(real: &Path, dest: &VPath, tag: &UndoBackupTag) -> Option<Self> {
         let paths = backup_paths(real, dest, tag).ok()?;
-        let content = fs::read(&paths.marker).ok()?;
+        let mut marker = helm_platform::locked_file::open_for_delete(&paths.marker).ok()?;
+        let mut content = Vec::with_capacity(1024);
+        marker.read_to_end(&mut content).ok()?;
         let record = parse_marker(&content)?;
         let (file, _, _) = helm_platform::fs_no_follow::open_for_rename(&paths.backup).ok()?;
         let identity = open_fingerprint(&file).ok()??.cheap_bytes();
@@ -1788,7 +1795,6 @@ impl StashedFile {
         {
             return None;
         }
-        let marker = fs::File::open(&paths.marker).ok()?;
         Some(Self {
             file,
             marker,
@@ -1816,8 +1822,9 @@ impl StashedFile {
         if helm_platform::locked_file::delete_open(self.file).is_err() {
             return false;
         }
-        drop(self.marker);
-        let _ = fs::remove_file(&self.paths.marker);
+        if helm_platform::locked_file::delete_open(self.marker).is_err() {
+            let _ = fs::remove_file(&self.paths.marker);
+        }
         true
     }
 
