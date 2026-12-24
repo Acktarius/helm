@@ -449,37 +449,50 @@ pub(crate) fn locked_entry_proof(
     entry: &fs::File,
     real: &Path,
     path: &VPath,
+    volume: u64,
+    require_directory: bool,
 ) -> Option<MutationProof> {
-    let metadata = entry.metadata().ok()?;
-    if metadata.is_dir() {
+    const DIRECTORY: u32 = 0x10;
+    const REPARSE_POINT: u32 = 0x400;
+    let proof = ReadProof::start(entry)?;
+    if proof.before.device != volume || proof.before.mode & REPARSE_POINT != 0 {
+        return None;
+    }
+    if proof.before.mode & DIRECTORY != 0 {
         let state = capture_entry_state(real, path, &mut || {}).ok()?;
         return (state.directory_empty == Some(true)).then(|| state.proof());
     }
-    if !metadata.is_file() {
+    if require_directory {
         return None;
     }
-    read_file_proof(entry)
+    read_file_proof(entry, proof)
 }
 
-/// The proof of the ordinary file behind `entry`, read from its start. `None`
-/// when it changed meanwhile or its identity cannot be proved.
+/// Hash every byte of the observed file, then recheck its size, identity and
+/// timestamps. A short read fails closed. The size bounds the last read so a
+/// small regular file needs just one call, with no second trip to ask for EOF.
 #[cfg(windows)]
-fn read_file_proof(mut entry: &fs::File) -> Option<MutationProof> {
+fn read_file_proof(entry: &fs::File, mut proof: ReadProof) -> Option<MutationProof> {
     #[cfg(debug_assertions)]
     record_content_open();
-    let mut proof = ReadProof::start(entry)?;
+    let bytes = proof.before.length;
+    read_proof_bytes(entry, &mut proof)?;
+    proof.finish(entry, bytes)
+}
+
+#[cfg(windows)]
+fn read_proof_bytes(mut entry: impl Read, proof: &mut ReadProof) -> Option<()> {
     let mut buffer = [0_u8; 64 * 1024];
-    let mut bytes = 0;
-    loop {
-        let read = entry.read(&mut buffer).ok()?;
-        if read == 0 {
-            return proof.finish(entry, bytes);
-        }
+    let mut left = proof.before.length;
+    while left != 0 {
+        let size = left.min(buffer.len() as u64) as usize;
+        entry.read_exact(&mut buffer[..size]).ok()?;
         #[cfg(debug_assertions)]
         record_content_read();
-        proof.update(&buffer[..read]);
-        bytes += read as u64;
+        proof.update(&buffer[..size]);
+        left -= size as u64;
     }
+    Some(())
 }
 
 pub(crate) fn capture_marker_fingerprint(real: &Path, path: &VPath) -> Result<[u8; 32]> {
@@ -830,6 +843,28 @@ mod in_place_tests {
     use super::*;
 
     #[test]
+    fn one_read_for_a_small_file_and_no_proof_for_a_short_read() {
+        let mut file = tempfile::tempfile().expect("file");
+        std::io::Write::write_all(&mut file, b"bytes").expect("data");
+        let mut proof = ReadProof::start(&file).expect("fingerprint");
+        let mut input = &b"bytes"[..];
+        let mut calls = 0;
+        struct Count<'a>(&'a mut &'static [u8], &'a mut usize);
+        impl Read for Count<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                *self.1 += 1;
+                self.0.read(buf)
+            }
+        }
+        assert_eq!(
+            read_proof_bytes(Count(&mut input, &mut calls), &mut proof),
+            Some(())
+        );
+        assert_eq!(calls, 1);
+        assert!(read_proof_bytes(&b"byte"[..], &mut proof).is_none());
+    }
+
+    #[test]
     fn a_file_reached_through_a_junction_is_not_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("real");
@@ -842,11 +877,12 @@ mod in_place_tests {
             .output()
             .unwrap();
         assert!(made.status.success());
-        let proof = read_file_proof(&fs::File::open(&file).unwrap()).unwrap();
-        assert_eq!(
-            read_file_proof(&fs::File::open(&linked).unwrap()).unwrap(),
-            proof
-        );
+        let read = |path| {
+            let input = fs::File::open(path).unwrap();
+            read_file_proof(&input, ReadProof::start(&input).unwrap()).unwrap()
+        };
+        let proof = read(&file);
+        assert_eq!(read(&linked), proof);
 
         let (volume, _) =
             helm_platform::fs_no_follow::file_id_only(&fs::File::open(&file).unwrap()).unwrap();
@@ -867,8 +903,10 @@ mod in_place_tests {
 pub(crate) fn file_proof_matches_in_place(real: &Path, proof: &MutationProof, volume: u64) -> bool {
     proof.scheme() == PROOF_SCHEME
         && helm_platform::fs_no_follow::open_regular_file(real).is_ok_and(|file| {
-            helm_platform::fs_no_follow::file_id_only(&file).is_ok_and(|(drive, _)| drive == volume)
-                && read_file_proof(&file).is_some_and(|current| current == *proof)
+            ReadProof::start(&file)
+                .filter(|read| read.before.device == volume)
+                .and_then(|read| read_file_proof(&file, read))
+                .is_some_and(|current| current == *proof)
                 && helm_platform::fs_no_follow::opened_in_place(&file, real)
         })
 }

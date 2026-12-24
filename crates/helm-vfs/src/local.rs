@@ -3007,13 +3007,17 @@ impl LocalProvider {
         }
         let real = bound_root.resolve(path).ok()?;
         let entry = helm_platform::locked_file::open_for_delete(&real).ok()?;
-        if mode == DeleteMode::EmptyDirectory && !entry.metadata().ok()?.is_dir() {
-            return None;
-        }
-        // Windows refuses to move the folders above an open file, so this stays
-        // true. Check the drive as well as the volume-relative name.
-        if crate::local_undo::locked_entry_proof(&entry, &real, path)? != *proof
-            || !bound_root.opened_here(&entry, &real)
+        // The proof already reads the volume and kind from this locked
+        // handle. Check its volume-relative name too, to reject junctions.
+        if !windows_plain_directory(bound_root.accepted_directory.mode)
+            || crate::local_undo::locked_entry_proof(
+                &entry,
+                &real,
+                path,
+                bound_root.accepted_directory.device,
+                mode == DeleteMode::EmptyDirectory,
+            )? != *proof
+            || !helm_platform::fs_no_follow::opened_in_place(&entry, &real)
         {
             return None;
         }
