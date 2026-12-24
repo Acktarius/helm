@@ -165,7 +165,7 @@ export function auditFilePanelChromeWiring(panelSource: string, orchestratorSour
   }
   const tabEffects = effects.filter((effect) => effect.includes("on(tabIdentity,"));
   const tabEffect = tabEffects.length === 1 ? tabEffects[0] : undefined;
-  if (tabEffect == null || !tabEffect.includes("sortOrchestrator.initial(windowFor(currentViewport(),props.total))")
+  if (tabEffect == null || !tabEffect.includes("sortOrchestrator.initial(firstScreenFor(currentViewport(),props.total))")
     || /sortOrchestrator\.(fetch|fetchWindow)\(/.test(tabEffect)) issues.push("tab effect must use initial only");
   // Navigation/chord-sort/find-feed change chrome without a tab change —
   // the pane must re-read chrome exactly then. Memoized and deferred.
@@ -175,7 +175,7 @@ export function auditFilePanelChromeWiring(panelSource: string, orchestratorSour
   const chromeEffects = effects.filter((effect) => effect.includes("on(chromeIdentity,"));
   const chromeEffect = chromeEffects.length === 1 ? chromeEffects[0] : undefined;
   if (chromeEffect == null
-    || !chromeEffect.includes("sortOrchestrator.fetch(windowFor(currentViewport(),listingTotal()))")
+    || !chromeEffect.includes("sortOrchestrator.fetch(firstScreenFor(currentViewport(),listingTotal()))")
     || !chromeEffect.includes("{defer:true}")) {
     issues.push("chrome identity effect must run a deferred chrome-changing fetch");
   }

@@ -5,6 +5,7 @@ import {
   needsPagePrefetch,
   needsRefetch,
   OVERSCAN_ROWS,
+  firstScreenFor,
   pageWindowFor,
   pageRowCount,
   placeRows,
@@ -67,6 +68,9 @@ describe("what crosses the IPC boundary", () => {
   it("keeps the offset within the listing", () => {
     const total = 1_000;
     const atTop = windowFor(viewport(800, 0), total);
+    const firstScreen = firstScreenFor(viewport(800, 0), total);
+    expect(firstScreen).toEqual({ offset: 0, len: visibleRowCount(viewport(800)) });
+    expect(needsRefetch(viewport(800, 0), total, firstScreen), "the overscan still has to follow").toBe(true);
     expect(atTop.offset).toBe(0);
 
     // Scrolled far past the end: the offset stops where a full window still

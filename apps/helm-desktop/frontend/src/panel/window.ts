@@ -145,6 +145,18 @@ export function windowFor(viewport: Viewport, total: number): WindowRequest {
 }
 
 /**
+ * What a newly opened folder shows first: only the rows on screen. Drawing the
+ * overscan with them takes three times as long; the panel adds it right after
+ * the first paint.
+ */
+export function firstScreenFor(viewport: Viewport, total: number): WindowRequest {
+  const len = visibleRowCount(viewport);
+  if (viewport.rowHeightPx <= 0 || total <= 0) return { offset: 0, len };
+  const offset = Math.min(firstVisibleEntry(viewport), maxWindowOffset(total, len, viewport));
+  return { offset: alignToRow(offset, viewport), len };
+}
+
+/**
  * A bounded, direction-biased window for rapid PageUp/PageDown travel.
  *
  * Paging consumes whole viewports, so symmetric overscan can be exhausted

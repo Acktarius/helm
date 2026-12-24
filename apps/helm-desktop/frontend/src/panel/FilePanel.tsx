@@ -107,6 +107,7 @@ import {
   firstVisibleEntry,
   scrollTopToRevealCursor,
   scrollTopWithinRows,
+  firstScreenFor,
   windowFor,
 } from "./window";
 import { sectionLayout } from "./folderSections";
@@ -587,7 +588,9 @@ export function FilePanel(props: FilePanelProps) {
     setHiddenCrumbs(hidden);
     if (hidden === 0) setCrumbMenuOpen(false);
   }
-  createEffect(on(() => [chrome()?.breadcrumbs, fedPane(), pathEdit() == null] as const, () => queueMicrotask(fitBreadcrumbs)));
+  // By content: every refresh brings a new list, and measuring lays out the page.
+  const crumbText = createMemo(() => JSON.stringify(chrome()?.breadcrumbs));
+  createEffect(on(() => [crumbText(), fedPane(), pathEdit() == null] as const, () => queueMicrotask(fitBreadcrumbs)));
   /** The nav mounts with the chrome; a narrower or wider pane re-fits it. */
   function attachCrumbNav(nav: HTMLElement) {
     crumbNav = nav;
@@ -729,7 +732,7 @@ export function FilePanel(props: FilePanelProps) {
       void props.refreshWorkspace().catch(() => {});
     },
     publishChrome: (tab, nextChrome) => projectionState.publishChrome(tab, nextChrome),
-    resolveFullWindow: (total) => windowFor(glideViewport(), total),
+    resolveFullWindow: (total) => firstScreenFor(glideViewport(), total),
     fail: setFailure,
     recordRoundtrip,
   });
@@ -846,7 +849,7 @@ export function FilePanel(props: FilePanelProps) {
   // memo's equality check confines the effect to real tab changes.
   const tabIdentity = createMemo(() => props.tab);
   createEffect(on(tabIdentity, () =>
-    void sortOrchestrator.initial(windowFor(currentViewport(), props.total))));
+    void sortOrchestrator.initial(firstScreenFor(currentViewport(), props.total))));
   // Navigation, chord-driven sorts, and find feeds change the tab's chrome
   // WITHOUT changing the tab id — before the memo above, the effect-refire
   // storm refreshed chrome by accident; this is that dependency made
@@ -868,7 +871,13 @@ export function FilePanel(props: FilePanelProps) {
     ) {
       return;
     }
-    void sortOrchestrator.fetch(windowFor(currentViewport(), listingTotal()));
+    void sortOrchestrator.fetch(firstScreenFor(currentViewport(), listingTotal()));
+  }, { defer: true }));
+  // A folder opens with only the rows on screen; the overscan follows once
+  // they are painted.
+  createEffect(on(window_, () => {
+    if (initialReading() || rows().length >= listingTotal()) return;
+    requestAnimationFrame(() => setTimeout(() => void fetchWindow()));
   }, { defer: true }));
   createEffect(on([tabIdentity, chromeIdentity, window_], ([, , window], previous) => {
     // Navigation also invalidates a deadline when the previous rows are
@@ -930,7 +939,6 @@ export function FilePanel(props: FilePanelProps) {
   createEffect(on([tabIdentity, chromeIdentity], () => {
     glideTargetPx = null;
   }, { defer: true }));
-  createEffect(on(window_, () => queueMicrotask(syncScrollbarWidth), { defer: true }));
 
   const initialReading = () => !fedPane()
     && panelWorkingIndicator(panelState(failure(), window_()))

@@ -83,6 +83,14 @@ const ops = {
     if (!file) { cdp = await page.context().newCDPSession(page); await cdp.send("Profiler.enable"); await cdp.send("Profiler.setSamplingInterval", { interval: 200 }); await cdp.send("Profiler.start"); return {}; }
     writeFileSync(file, JSON.stringify((await cdp.send("Profiler.stop")).profile)); return {};
   },
+  async trace({ file }) {   // the same for drawing: script, style, layout and paint, as Chrome's Performance panel reads it
+    if (!file) { await browser.startTracing(page, { categories: ["devtools.timeline", "blink.user_timing", "toplevel"] }); return {}; }
+    writeFileSync(file, await browser.stopTracing()); return {};
+  },
+  async calls() {   // what the app asked Rust since the last time
+    if (!cdp) { cdp = await page.context().newCDPSession(page); cdp.asked = []; cdp.on("Network.requestWillBeSent", e => { if (e.request.method === "POST") cdp.asked.push([e.timestamp, e.request.url.split("/").pop(), (e.request.postData ?? "").slice(0, 160)]); }); await cdp.send("Network.enable"); }
+    return { asked: cdp.asked.splice(0) };
+  },
   async shot({ file }) { await page.screenshot({ path: file }); return {}; },
   async eval({ js }) { return { v: await page.evaluate(js) }; },
   async quit() { await browser?.close().catch(() => {}); child?.kill(); setTimeout(() => process.exit(0), 200); return {}; },

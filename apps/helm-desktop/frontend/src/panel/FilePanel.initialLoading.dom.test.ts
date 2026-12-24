@@ -157,3 +157,30 @@ it("mid-stream initial-reading refreshes send zero-row probes, defer SelectionSu
   expect(panel.names()).toEqual(["folder", "000-file"]);
   expect(summaryQueries).toBe(1);
 });
+
+it("draws the rows on screen first and reads the overscan once after the paint", async () => {
+  const lens: number[] = [];
+  current = { ...current, complete: true, enumeration_phase: "Complete", initial_read_count: null, total: 1000 };
+  boundary.query.mockImplementation(async (q: Query): Promise<QueryResult> => {
+    if (typeof q !== "string" && "PaneChrome" in q) return { PaneChrome: chrome };
+    if (typeof q !== "string" && "ListWindow" in q) {
+      lens.push(q.ListWindow.len);
+      return { Window: { ...current, rows: Array.from({ length: q.ListWindow.len }, (_, i) => ({ ...file, name: `file-${i}` })) } };
+    }
+    return { Window: current };
+  });
+  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(440);
+  try {
+    const panel = mount(); await settle();
+    expect(lens).toHaveLength(1);
+    const first = panel.host.querySelector(".row");
+    expect(panel.names()).toHaveLength(lens[0]!);
+    await vi.waitFor(() => expect(lens).toHaveLength(2));
+    expect(lens[1]! - lens[0]!, "the overscan above and below").toBe(80);
+    await settle();
+    expect(panel.names()).toHaveLength(lens[1]!);
+    expect(panel.host.querySelector(".row"), "the rows on screen are kept").toBe(first);
+    await new Promise(done => setTimeout(done, 60));
+    expect(lens).toHaveLength(2);
+  } finally { height.mockRestore(); }
+});

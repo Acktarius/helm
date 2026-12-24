@@ -41,7 +41,7 @@ beforeEach(() => {
   boundary.query.mockReset();
   boundary.query.mockImplementation(async (q: Query): Promise<QueryResult> => {
     if (typeof q !== "string" && "PaneChrome" in q) return { PaneChrome: chrome };
-    return { Window: current };
+    return { Window: { ...current } };
   });
 });
 
