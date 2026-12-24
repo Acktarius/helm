@@ -187,11 +187,15 @@ impl Folder {
             size,
             UNFINISHED,
             FILE_CREATE,
-            if made_self_deleting {
-                FILE_NON_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE
-            } else {
-                FILE_NON_DIRECTORY_FILE
-            },
+            // FILE_CREATE alone can follow a dangling link and create
+            // its target. The link itself must count as an occupant.
+            FILE_NON_DIRECTORY_FILE
+                | FILE_OPEN_REPARSE_POINT
+                | if made_self_deleting {
+                    FILE_DELETE_ON_CLOSE
+                } else {
+                    0
+                },
         )?;
         if !made_self_deleting {
             if let Err(error) = set_delete_on_close(&file, true) {
@@ -215,7 +219,7 @@ impl Folder {
             0,
             0,
             FILE_CREATE,
-            FILE_DIRECTORY_FILE,
+            FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
         )
     }
 
@@ -521,6 +525,55 @@ mod tests {
             assert_eq!(std::fs::read(dir.path().join("kept")).unwrap(), b"whole");
             std::fs::remove_file(dir.path().join("kept")).unwrap();
         }
+    }
+
+    #[test]
+    fn exclusive_directory_creation_refuses_a_dangling_link() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let missing = dir.path().join("missing");
+        let link = dir.path().join("link");
+        if let Err(error) = std::os::windows::fs::symlink_dir(&missing, &link) {
+            if error.raw_os_error() == Some(1314) || error.kind() == io::ErrorKind::PermissionDenied
+            {
+                eprintln!("no permission to create a symbolic link");
+                return Ok(());
+            }
+            return Err(error);
+        }
+        let folder = Folder::open(dir.path())?;
+        let created = folder.create_folder(OsStr::new("link"));
+        assert!(
+            created.is_err(),
+            "a dangling directory link occupies the name"
+        );
+        assert_eq!(std::fs::read_link(&link)?, missing);
+        assert!(!missing.try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn exclusive_file_creation_refuses_a_dangling_link() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let missing = dir.path().join("missing");
+        let link = dir.path().join("link");
+        if let Err(error) = std::os::windows::fs::symlink_file(&missing, &link) {
+            // ERROR_PRIVILEGE_NOT_HELD on machines without developer mode.
+            if error.raw_os_error() == Some(1314) || error.kind() == io::ErrorKind::PermissionDenied
+            {
+                eprintln!("no permission to create a symbolic link");
+                return Ok(());
+            }
+            return Err(error);
+        }
+        let mut folder = Folder::open(dir.path())?;
+        for in_one_call in [folder.made_self_deleting, false] {
+            folder.made_self_deleting = in_one_call;
+            let created = folder.create_unfinished(OsStr::new("link"), 8);
+            assert!(created.is_err(), "a dangling link occupies the name");
+            assert_eq!(std::fs::read_link(&link)?, missing);
+            assert!(!missing.try_exists()?);
+        }
+        Ok(())
     }
 
     #[test]
