@@ -219,3 +219,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0213](0213-selectable-icon-sets-and-geometry-only-imports.md) | Keep icon artwork separate from file data and import only geometry | Accepted | 2026-12-19 |
 | [0214](0214-compact-children-delete-trash-journal-v19.md) | Compact `DeleteChildren` and `TrashChildren` requests in journal format 19 | Accepted | 2026-12-20 |
 | [0215](0215-write-small-windows-files-locked-in-place.md) | Write small Windows files locked in place, and check undo through open files | Accepted | 2026-12-23 |
+| [0216](0216-replace-merge-and-undo-in-groups.md) | Replace, merge and undo files in groups, and learn worker counts while running | Accepted | 2026-12-24 |
