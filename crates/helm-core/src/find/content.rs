@@ -142,15 +142,6 @@ impl ContentMatcher {
             }
         }
     }
-
-    /// Minimum byte length a file must have to match this content matcher
-    /// (positive for non-empty literal needles, `0` for regexes or empty needles).
-    pub(crate) fn min_match_len(&self) -> usize {
-        match &self.kind {
-            ContentKind::Literal { finder, .. } => finder.len(),
-            ContentKind::Regex(_) => 0,
-        }
-    }
 }
 
 /// Leading stream bytes checked for a NUL byte to tell binary from text —
