@@ -100,6 +100,7 @@ fn made_self_deleting(folder: &File, path: &Path) -> bool {
 
 /// A new file nobody else can open, which is gone once closed unless
 /// [`finish`] succeeds first.
+#[derive(Debug)]
 pub struct Unfinished {
     file: File,
     /// It was created to delete itself, rather than marked afterwards. Only
