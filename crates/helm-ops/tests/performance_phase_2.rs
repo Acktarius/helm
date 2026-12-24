@@ -570,6 +570,18 @@ fn every_conflict_choice_works_in_batches_and_undoes() {
                 }
                 assert_eq!(src.join(name(i)).exists(), !moves, "{case} {i}");
             }
+            if policy != Rename {
+                // Old files set aside together share one wait for the disk.
+                let journal = std::fs::read_to_string(queue.path().join("queue.jsonl"));
+                let journal = journal.expect("journal");
+                let owned: Vec<_> = journal
+                    .lines()
+                    .map(|line| line.starts_with("{\"BackupOwned\""))
+                    .collect();
+                let groups = owned.windows(2).filter(|pair| *pair == [false, true]);
+                let groups = groups.count();
+                assert!(groups <= taken / 8 + 2, "{case}: {groups} groups");
+            }
             let undo = engine
                 .submit_undo()
                 .unwrap_or_else(|error| panic!("{case}: {error}"));

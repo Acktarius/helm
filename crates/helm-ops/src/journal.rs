@@ -4881,10 +4881,21 @@ impl Journal {
     /// Durably confirm that the provider consumed this exact backup through
     /// discard or a successful exact restoration.
     pub fn record_backup_cleanup_complete(&mut self, ownership: &BackupOwnership) -> Result<()> {
-        self.append(&Record::BackupCleanupComplete {
-            version: BACKUP_RECORD_VERSION,
-            ownership: ownership.clone(),
-        })
+        self.record_backup_cleanups_complete(std::slice::from_ref(ownership))
+    }
+
+    /// The same for several, with one flush.
+    pub(crate) fn record_backup_cleanups_complete(
+        &mut self,
+        gone: &[BackupOwnership],
+    ) -> Result<()> {
+        for ownership in gone {
+            self.write_record(&Record::BackupCleanupComplete {
+                version: BACKUP_RECORD_VERSION,
+                ownership: ownership.clone(),
+            })?;
+        }
+        self.sync()
     }
 
     /// The same for a backup an undo just put back. The next flush carries it:

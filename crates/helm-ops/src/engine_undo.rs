@@ -14,13 +14,14 @@
 //! limited like any other: if it is the oldest beyond the cap it is evicted at
 //! once, its backups with it.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use helm_api::JobId;
 use helm_vfs::{FileType, VPath, VfsProvider};
 
 use super::{
-    attempt_pending_backup_cleanup, journal_write, lock, retire_replacement_backup,
+    attempt_pending_backup_cleanups, journal_write, lock, retire_replacement_backup,
     EngineUndoDescriptor, EngineUndoEntry, Shared, UndoCandidate,
 };
 use crate::error::Result;
@@ -304,17 +305,19 @@ fn job_backups(shared: &Shared, job: JobId) -> Vec<BackupOwnership> {
 
 /// Discard backups the journal already owes cleanup (an eviction or the
 /// size-limit barrier says so on replay). A refused discard stays pending and
-/// is reported by `attempt_pending_backup_cleanup` itself.
+/// is reported by `attempt_pending_backup_cleanups` itself.
 fn release(shared: &Arc<Shared>, released: Vec<BackupOwnership>) {
-    for ownership in released {
-        {
-            let mut pending = lock(&shared.pending_backup_cleanups);
-            if !pending.contains(&ownership) {
-                pending.push(ownership.clone());
-            }
-        }
-        let _ = attempt_pending_backup_cleanup(shared, &ownership);
-    }
+    let known: HashSet<_> = lock(&shared.pending_backup_cleanups)
+        .iter()
+        .map(|pending| (pending.source_job_id().get(), pending.item_index()))
+        .collect();
+    lock(&shared.pending_backup_cleanups).extend(
+        released
+            .iter()
+            .filter(|owned| !known.contains(&(owned.source_job_id().get(), owned.item_index())))
+            .cloned(),
+    );
+    attempt_pending_backup_cleanups(shared, &released);
 }
 
 fn hash_optional_bool(hasher: &mut Sha256Hasher, value: Option<bool>) {

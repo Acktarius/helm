@@ -5209,8 +5209,43 @@ fn retire_replacement_backup(shared: &Arc<Shared>, ownership: BackupOwnership) {
 }
 
 fn attempt_pending_backup_cleanup(shared: &Arc<Shared>, ownership: &BackupOwnership) -> Result<()> {
-    let provider_identity = match validated_provider_identity(shared) {
-        Ok(identity) => identity,
+    discard_owned_backup(shared, &validated_provider_identity(shared), ownership)?;
+    record_backups_gone(shared, std::slice::from_ref(ownership), false)
+}
+
+/// Clean up many backups: discard them side by side and record every group with
+/// one flush. A crash in between looks for at most that group again.
+fn attempt_pending_backup_cleanups(shared: &Arc<Shared>, backups: &[BackupOwnership]) {
+    if backups.is_empty() {
+        return;
+    }
+    let identity = validated_provider_identity(shared);
+    let width = shared.provider.parallel_items().min(WINDOWS_CHANGE_WORKERS);
+    for group in backups.chunks(crate::reverse::REVERSE_SYNC_EVERY) {
+        let discarded = crate::workers::run_side_by_side(
+            width,
+            group,
+            |_, ownership| discard_owned_backup(shared, &identity, ownership).is_ok(),
+            |_| false,
+            || false,
+        );
+        let gone: Vec<_> = group
+            .iter()
+            .zip(discarded)
+            .filter(|(_, discarded)| *discarded)
+            .map(|(ownership, _)| ownership.clone())
+            .collect();
+        let _ = record_backups_gone(shared, &gone, false);
+    }
+}
+
+fn discard_owned_backup(
+    shared: &Arc<Shared>,
+    provider_identity: &std::result::Result<&ProviderIdentity, ProviderIdentityIssue>,
+    ownership: &BackupOwnership,
+) -> Result<()> {
+    let provider_identity = match provider_identity {
+        Ok(identity) => *identity,
         Err(issue) => {
             let err = OpsError::InvalidRequest {
                 message: format!("{}; exact backup cleanup retained", issue.reason()),
@@ -5218,7 +5253,7 @@ fn attempt_pending_backup_cleanup(shared: &Arc<Shared>, ownership: &BackupOwners
             remember_backup_cleanup_failure(
                 shared,
                 ownership,
-                if issue == ProviderIdentityIssue::Unconfigured {
+                if *issue == ProviderIdentityIssue::Unconfigured {
                     BackupCleanupFailureKind::ProviderIdentityUnconfigured
                 } else {
                     BackupCleanupFailureKind::ProviderIdentityMismatch
@@ -5276,36 +5311,42 @@ fn attempt_pending_backup_cleanup(shared: &Arc<Shared>, ownership: &BackupOwners
         );
         return Err(err.into());
     }
-    record_backup_gone(shared, ownership, false)
+    Ok(())
 }
 
-/// Record that `ownership`'s backup no longer exists: it was discarded, or an
-/// undo put it back. Looking for one that was put back searches the whole drive.
-fn record_backup_gone(
+/// Record that these backups no longer exist: they were discarded, or an undo
+/// put them back. Looking for one that was put back searches the whole drive.
+fn record_backups_gone(
     shared: &Arc<Shared>,
-    ownership: &BackupOwnership,
+    gone: &[BackupOwnership],
     restored: bool,
 ) -> Result<()> {
-    let backup_key = (ownership.source_job_id().get(), ownership.item_index());
+    if gone.is_empty() {
+        return Ok(());
+    }
     if let Err(err) = journal_write(shared, |journal| {
         if restored {
-            journal.record_backup_restored(ownership)
+            gone.iter()
+                .try_for_each(|ownership| journal.record_backup_restored(ownership))
         } else {
-            journal.record_backup_cleanup_complete(ownership)
+            journal.record_backup_cleanups_complete(gone)
         }
     }) {
-        remember_backup_cleanup_failure(
-            shared,
-            ownership,
-            BackupCleanupFailureKind::Journal,
-            err.to_string(),
-        );
+        for ownership in gone {
+            remember_backup_cleanup_failure(
+                shared,
+                ownership,
+                BackupCleanupFailureKind::Journal,
+                err.to_string(),
+            );
+        }
         return Err(err);
     }
-    lock(&shared.pending_backup_cleanups).retain(|pending| pending != ownership);
-    lock(&shared.backup_cleanup_failures).retain(|failure| failure.ownership != *ownership);
-    {
-        let mut backups = lock(&shared.known_backups);
+    lock(&shared.pending_backup_cleanups).retain(|pending| !gone.contains(pending));
+    lock(&shared.backup_cleanup_failures).retain(|failure| !gone.contains(&failure.ownership));
+    let mut backups = lock(&shared.known_backups);
+    for ownership in gone {
+        let backup_key = (ownership.source_job_id().get(), ownership.item_index());
         if backups
             .get(&backup_key)
             .is_some_and(|backup| backup.ownership == *ownership)
@@ -5904,9 +5945,7 @@ impl Engine {
     }
 
     fn retry_pending_backup_cleanups_once(&self) {
-        for ownership in self.pending_backup_cleanups() {
-            let _ = attempt_pending_backup_cleanup(&self.shared, &ownership);
-        }
+        attempt_pending_backup_cleanups(&self.shared, &self.pending_backup_cleanups());
     }
 
     /// Scan `spec` and queue it. Returns as soon as the job is accepted; the
@@ -9114,6 +9153,8 @@ fn run_job(shared: Arc<Shared>, id: u64) {
 
         let keep_going = match taken {
             None => {
+                // An unpacked folder can be renamed once the job says it is done.
+                drop(streams);
                 finish(&shared, id);
                 return;
             }
@@ -9620,10 +9661,16 @@ fn batch_kind(record: &JobRecord, item: &PlanItem) -> Option<BatchKind> {
     if item.is_guarded() && !removes_moved_source(record, item) {
         return None;
     }
+    // A taken name is work for a group only where nobody has to be asked.
+    let settled = item.collision().is_none()
+        || matches!(
+            record
+                .for_the_rest
+                .map_or(record.spec.conflict_policy, ConflictDecision::as_policy),
+            ConflictPolicy::Overwrite | ConflictPolicy::OverwriteOlder
+        );
     match item.action() {
-        crate::ItemAction::CopyFile
-            if item.bytes() <= MAX_BATCH_COPY_BYTES && item.collision().is_none() =>
-        {
+        crate::ItemAction::CopyFile if item.bytes() <= MAX_BATCH_COPY_BYTES && settled => {
             Some(BatchKind::FileWork)
         }
         crate::ItemAction::Remove if !item.is_directory_step() => Some(BatchKind::RemoveFile),
@@ -9632,7 +9679,7 @@ fn batch_kind(record: &JobRecord, item: &PlanItem) -> Option<BatchKind> {
         crate::ItemAction::MoveEntry
             if !record.disable_move_batching
                 && !matches!(record.spec.request, JobRequest::MultiRename { .. })
-                && item.collision().is_none() =>
+                && settled =>
         {
             Some(BatchKind::Move)
         }
@@ -12089,7 +12136,8 @@ fn copy_batch_step(
                     if let Some(source) =
                         item.source().filter(|_| cache.local_zip_indices.is_empty())
                     {
-                        if item.bytes() <= whole_file_max && !taken.most() {
+                        let known_taken = taken.most() || item.collision().is_some();
+                        if item.bytes() <= whole_file_max && !known_taken {
                             small_positions.push(pos);
                             batch_items.push(helm_vfs::CopyBatchItem {
                                 source,
@@ -12618,7 +12666,13 @@ fn move_batch_step(
                 let preserved_before =
                     engine_undo::capture_preserved_guards_for_paths(&shared, &batch_sources);
 
-                let raw_results = if batch_items.len() == slice.len() && !taken.most() {
+                let known_taken = taken.most()
+                    || slice.iter().any(|&pos| {
+                        items
+                            .get(pos)
+                            .is_some_and(|item| item.collision().is_some())
+                    });
+                let raw_results = if batch_items.len() == slice.len() && !known_taken {
                     shared
                         .provider
                         .rename_batch(&batch_items, batch_opts, false, &|| {
@@ -12640,7 +12694,7 @@ fn move_batch_step(
                 taken.count(raw_results.as_deref());
                 let mut replaced = HashMap::new();
                 if let (true, Ok(identity)) = (in_groups, &*provider_identity) {
-                    let untried: &[usize] = if raw_results.is_none() && taken.most() {
+                    let untried: &[usize] = if raw_results.is_none() && known_taken {
                         slice
                     } else {
                         &[]
@@ -14027,7 +14081,7 @@ fn run_reverse_job(shared: Arc<Shared>, id: u64) {
                 return;
             }
             if let Some(ownership) = restored_backup {
-                let _ = record_backup_gone(&shared, &ownership, true);
+                let _ = record_backups_gone(&shared, &[ownership], true);
             }
             // The last one waits: a stop below brings a newer generation.
             if let Some(event) = std::mem::replace(&mut last_event, event) {

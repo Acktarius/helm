@@ -2569,6 +2569,9 @@ impl LocalProvider {
                     message: "undo quarantine marker has no basename".to_owned(),
                 })?;
         crate::local_undo::rewrite_lost_marker(&logical, dest);
+        if crate::local_undo::remove_orphaned_marker(&logical, &logical_quarantine.backup, dest) {
+            return Ok(None);
+        }
         let mut direct = Vec::new();
         for marker in [&logical.marker, &logical_quarantine.marker] {
             if path_exists(marker, dest)? {
@@ -2589,6 +2592,8 @@ impl LocalProvider {
             _ => {}
         }
 
+        #[cfg(debug_assertions)]
+        crate::local_undo::record_recursive_work();
         let mut matches = self.collect_recovery_candidates(
             bound_root,
             dest,
@@ -3083,6 +3088,22 @@ impl LocalProvider {
                 .put_back()
                 .map_err(|error| map_io_error(&error, dest)),
         )
+    }
+
+    /// Open the backup of a plain file that lies where it was put, on this very
+    /// drive and with no link on the way. `None` leaves the answer to
+    /// [`Self::locate_backup_locked`].
+    #[cfg(windows)]
+    fn backup_in_place(
+        &self,
+        dest: &VPath,
+        tag: &UndoBackupTag,
+    ) -> Option<(BoundRoot, crate::local_undo::StashedFile)> {
+        let bound_root = self.bind_root().ok().filter(|root| root.ntfs)?;
+        let real = bound_root.resolve(dest).ok()?;
+        let stashed = crate::local_undo::StashedFile::find(&real, dest, tag)
+            .filter(|stashed| stashed.opened_here(&bound_root))?;
+        Some((bound_root, stashed))
     }
 
     /// Open the entry at `path` so that nobody else can change, rename or
@@ -4336,16 +4357,36 @@ impl VfsProvider for LocalProvider {
     }
 
     fn restore_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {
+        #[cfg(windows)]
+        if let Some((bound_root, stashed)) = self.backup_in_place(dest, tag) {
+            let _guard = self.lock_mutations_shared()?;
+            bound_root.revalidate()?;
+            return stashed
+                .put_back()
+                .map_err(|error| map_io_error(&error, dest));
+        }
         let bound_root = self.bind_strong_path(dest, "restore_undo_backup", true, true)?;
         self.restore_backup_prevalidated(&bound_root, dest, tag)
     }
 
     fn discard_undo_backup(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<()> {
+        #[cfg(windows)]
+        if let Some((bound_root, stashed)) = self.backup_in_place(dest, tag) {
+            let _guard = self.lock_mutations_shared()?;
+            bound_root.revalidate()?;
+            if stashed.discard() {
+                return Ok(());
+            }
+        }
         let bound_root = self.bind_strong_path(dest, "discard_undo_backup", true, true)?;
         self.discard_backup_prevalidated(&bound_root, dest, tag)
     }
 
     fn undo_backup_exists(&self, dest: &VPath, tag: &UndoBackupTag) -> Result<bool> {
+        #[cfg(windows)]
+        if self.backup_in_place(dest, tag).is_some() {
+            return Ok(true);
+        }
         let bound_root = self.bind_strong_path(dest, "undo_backup_exists", true, true)?;
         let _guard = self.lock_mutations()?;
         bound_root.revalidate()?;

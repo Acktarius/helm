@@ -3860,3 +3860,23 @@ fn files_set_aside_together_come_back_even_when_a_power_cut_emptied_their_marker
     }
     assert_eq!(real_names(&dir).len(), 3, "nothing private is left behind");
 }
+
+/// A backup and its marker go one after the other. A crash in between leaves the
+/// marker, and finishing the cleanup must not search the drive for the backup.
+#[cfg(windows)]
+#[test]
+fn a_marker_whose_backup_is_gone_is_cleared_without_a_search() {
+    let (provider, dir) = provider();
+    let (name, tag) = (vp("/plain.txt"), tag("j1-i0"));
+    write_file(&provider, &name, b"old");
+    provider.stash_undo_backup(&name, &tag).expect("stash");
+    let backup = real_names(&dir)
+        .into_iter()
+        .find(|name| name.to_string_lossy().starts_with(".helm-undo-v1."))
+        .expect("backup");
+    fs::remove_file(dir.path().join(backup)).expect("as a crash leaves it");
+    LocalProvider::reset_recursive_work_test_count();
+    provider.discard_undo_backup(&name, &tag).expect("discard");
+    assert_eq!(LocalProvider::recursive_work_test_count(), 0);
+    assert!(real_names(&dir).is_empty());
+}

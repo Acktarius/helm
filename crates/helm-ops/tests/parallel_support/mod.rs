@@ -56,13 +56,12 @@ fn test_batch_kind(item: &PlanItem) -> Option<TestBatchKind> {
         return None;
     }
     match item.action() {
-        ItemAction::CopyFile if item.bytes() <= BATCH_COPY_LIMIT && item.collision().is_none() => {
-            Some(TestBatchKind::FileWork)
-        }
+        // The runs here overwrite, so a taken name needs no decision.
+        ItemAction::CopyFile if item.bytes() <= BATCH_COPY_LIMIT => Some(TestBatchKind::FileWork),
         ItemAction::Remove if !item.is_directory_step() => Some(TestBatchKind::FileWork),
         ItemAction::Remove if item.is_directory_step() => Some(TestBatchKind::RemoveDir),
         ItemAction::EnsureDir if item.collision().is_none() => Some(TestBatchKind::EnsureDir),
-        ItemAction::MoveEntry if item.collision().is_none() => Some(TestBatchKind::Move),
+        ItemAction::MoveEntry => Some(TestBatchKind::Move),
         _ => None,
     }
 }

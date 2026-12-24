@@ -178,10 +178,7 @@ impl ReversePlanItem {
                 | Self::Relocate { .. }
                 | Self::RestoreTrashed { .. }
                 | Self::RestoreCrossVolumeMove { backup: None, .. }
-                | Self::RestoreReplaced {
-                    result_relocated_first: false,
-                    ..
-                }
+                | Self::RestoreReplaced { .. }
         )
     }
 }
@@ -337,6 +334,7 @@ pub(crate) fn reverse_tag(
 /// Plan every currently supported effect in receipt reverse order.
 pub fn plan_reversal(receipt: &UndoReceipt) -> Result<ReversePlan, ReversePlanError> {
     let mut items = Vec::with_capacity(receipt.effects().len());
+    let mut relocated = std::collections::HashSet::new();
     // Cross-volume moved directories appear leaf-first in completion order, so
     // iterating in reverse creates source parents before children, before any
     // moved files are copied back into them.
@@ -362,6 +360,7 @@ pub fn plan_reversal(receipt: &UndoReceipt) -> Result<ReversePlan, ReversePlanEr
                 });
             }
             UndoEffect::Relocated { from, to, identity } => {
+                relocated.insert(to);
                 items.push(ReversePlanItem::Relocate {
                     source: to.clone(),
                     destination: from.clone(),
@@ -374,9 +373,7 @@ pub fn plan_reversal(receipt: &UndoReceipt) -> Result<ReversePlan, ReversePlanEr
                 backup,
                 proof,
             } => {
-                let result_relocated_first = items.iter().any(|item| {
-                    matches!(item, ReversePlanItem::Relocate { source, .. } if source == target)
-                });
+                let result_relocated_first = relocated.contains(target);
                 items.push(ReversePlanItem::RestoreReplaced {
                     target: target.clone(),
                     backup: backup.clone(),
@@ -478,6 +475,9 @@ fn preflight_readers(plan: &ReversePlan, provider: &dyn VfsProvider) -> crate::p
         ReversePlanItem::RestoreTrashed { original, .. } => {
             Some(("check-trash", 4, original, original))
         }
+        ReversePlanItem::RestoreReplaced { target, .. } => {
+            Some(("check-replaced", 6, target, target))
+        }
         _ => None,
     }) else {
         return Pace::fixed(most);
@@ -551,6 +551,46 @@ fn preflight_alone(
                     return Err(ReversePreflightError::Refused {
                         item_index,
                         reason: ReverseRefusal::Missing,
+                    });
+                }
+                Err(error) => {
+                    return Err(ReversePreflightError::Failed { item_index, error });
+                }
+            }
+        }
+        ReversePlanItem::RestoreReplaced {
+            target,
+            backup,
+            proof,
+            result_relocated_first,
+            ..
+        } => {
+            if target.provider() != provider_identity || backup.destination() != target {
+                return Err(ReversePreflightError::Refused {
+                    item_index,
+                    reason: ReverseRefusal::ProviderIdentityMismatch,
+                });
+            }
+            if !result_relocated_first {
+                match provider.mutation_proof_matches(target.path(), proof) {
+                    Ok(true) => {}
+                    Ok(false) | Err(VfsError::NotFound { .. }) => {
+                        return Err(ReversePreflightError::Refused {
+                            item_index,
+                            reason: ReverseRefusal::Stale,
+                        });
+                    }
+                    Err(error) => {
+                        return Err(ReversePreflightError::Failed { item_index, error });
+                    }
+                }
+            }
+            match provider.undo_backup_exists(target.path(), backup.tag()) {
+                Ok(true) => {}
+                Ok(false) | Err(VfsError::NotFound { .. }) => {
+                    return Err(ReversePreflightError::Refused {
+                        item_index,
+                        reason: ReverseRefusal::BackupMissing,
                     });
                 }
                 Err(error) => {
@@ -801,46 +841,7 @@ fn preflight_reverse_plan_impl(
                 virtual_paths.insert(source.path().clone(), None);
                 virtual_paths.insert(destination.path().clone(), Some(identity.clone()));
             }
-            ReversePlanItem::RestoreReplaced {
-                target,
-                backup,
-                proof,
-                result_relocated_first,
-                ..
-            } => {
-                if target.provider() != provider_identity || backup.destination() != target {
-                    return Err(ReversePreflightError::Refused {
-                        item_index,
-                        reason: ReverseRefusal::ProviderIdentityMismatch,
-                    });
-                }
-                if !result_relocated_first {
-                    match provider.mutation_proof_matches(target.path(), proof) {
-                        Ok(true) => {}
-                        Ok(false) | Err(VfsError::NotFound { .. }) => {
-                            return Err(ReversePreflightError::Refused {
-                                item_index,
-                                reason: ReverseRefusal::Stale,
-                            });
-                        }
-                        Err(error) => {
-                            return Err(ReversePreflightError::Failed { item_index, error });
-                        }
-                    }
-                }
-                match provider.undo_backup_exists(target.path(), backup.tag()) {
-                    Ok(true) => {}
-                    Ok(false) | Err(VfsError::NotFound { .. }) => {
-                        return Err(ReversePreflightError::Refused {
-                            item_index,
-                            reason: ReverseRefusal::BackupMissing,
-                        });
-                    }
-                    Err(error) => {
-                        return Err(ReversePreflightError::Failed { item_index, error });
-                    }
-                }
-            }
+            ReversePlanItem::RestoreReplaced { .. } => {}
             ReversePlanItem::RestoreTrashed { .. } => {}
             ReversePlanItem::RestoreCrossVolumeMove { to, .. } => {
                 virtual_paths.insert(to.path().clone(), None);
@@ -990,18 +991,27 @@ pub(crate) fn execute_reverse_item_impl(
                 return ReverseItemOutcome::Refused(ReverseRefusal::ProviderIdentityMismatch);
             }
             if *result_relocated_first {
-                match provider.undo_backup_exists(target.path(), backup.tag()) {
-                    Ok(false) if mode == ReverseExecutionMode::RecoveredCheckpointed => {
-                        return ReverseItemOutcome::AlreadyRestored;
-                    }
-                    Ok(false) => {
-                        return ReverseItemOutcome::Refused(ReverseRefusal::BackupMissing);
-                    }
-                    Err(error) => return ReverseItemOutcome::Failed(error),
-                    Ok(true) => {}
+                // This stand-in matches no entry, so it only asks whether the old
+                // file is back already, without a search all over the drive.
+                if mode != ReverseExecutionMode::Fresh
+                    && provider.restore_backup_if_proof_matches(
+                        target.path(),
+                        backup.tag(),
+                        &crate::runner::MOVED_OVER,
+                        rollback_tag,
+                    ) == Ok(GuardedBackupRestoreOutcome::BackupMissing)
+                {
+                    return ReverseItemOutcome::AlreadyRestored;
                 }
                 return match provider.restore_undo_backup(target.path(), backup.tag()) {
                     Ok(()) => ReverseItemOutcome::ReplacementRestored,
+                    Err(VfsError::AlreadyExists { .. } | VfsError::NotFound { .. })
+                        if mode != ReverseExecutionMode::Fresh
+                            && provider.undo_backup_exists(target.path(), backup.tag())
+                                == Ok(false) =>
+                    {
+                        ReverseItemOutcome::AlreadyRestored
+                    }
                     Err(VfsError::AlreadyExists { .. }) => {
                         ReverseItemOutcome::Refused(ReverseRefusal::DestinationOccupied)
                     }

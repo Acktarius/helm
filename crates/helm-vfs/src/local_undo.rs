@@ -129,7 +129,7 @@ fn record_lock_held_work(opens: usize, reads: usize, recursive: usize) {
 }
 
 #[cfg(debug_assertions)]
-fn record_recursive_work() {
+pub(crate) fn record_recursive_work() {
     RECURSIVE_WORK_COUNT.with(|count| count.set(count.get() + 1));
     record_lock_held_work(0, 0, 1);
 }
@@ -1666,6 +1666,26 @@ pub(crate) fn rewrite_lost_marker(paths: &BackupPaths, dest: &VPath) {
     }
 }
 
+/// Remove the marker of a backup that is gone: a crash came between deleting or
+/// restoring the backup and its marker. `true` when that was so.
+pub(crate) fn remove_orphaned_marker(
+    paths: &BackupPaths,
+    quarantined_backup: &Path,
+    dest: &VPath,
+) -> bool {
+    let absent = |path: &Path| {
+        fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    absent(&paths.backup)
+        && absent(quarantined_backup)
+        && fs::read(&paths.marker).is_ok_and(|content| {
+            content.iter().all(|&byte| byte == 0)
+                || parse_marker(&content)
+                    .is_some_and(|record| marker_record_matches_logical(&record, paths, dest))
+        })
+        && fs::remove_file(&paths.marker).is_ok()
+}
+
 /// One plain file on its way into a backup, held open so that the entry that
 /// was identified is the entry that is renamed.
 #[cfg(windows)]
@@ -1755,11 +1775,27 @@ impl StashedFile {
         })
     }
 
+    pub(crate) fn opened_here(&self, root: &crate::local::BoundRoot) -> bool {
+        root.opened_here(&self.file, &self.paths.backup)
+    }
+
     /// Give the file its own name back, which must be free by now.
     pub(crate) fn put_back(self) -> std::io::Result<()> {
         helm_platform::rename_open_handle_no_replace(&self.file, &self.real)?;
         self.forget();
         Ok(())
+    }
+
+    /// Delete the file for good. `false` leaves it to the ordinary way. A crash
+    /// before the marker goes too leaves a marker without a backup, for
+    /// [`remove_orphaned_marker`].
+    pub(crate) fn discard(self) -> bool {
+        if helm_platform::locked_file::delete_open(self.file).is_err() {
+            return false;
+        }
+        drop(self.marker);
+        let _ = fs::remove_file(&self.paths.marker);
+        true
     }
 
     /// Rename the file to its private name. `false` leaves it under its own.
