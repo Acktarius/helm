@@ -1146,6 +1146,77 @@ mod tests {
         assert_eq!(hit_paths(&session), ["/a.txt", "/b.txt"]);
     }
 
+    /// A large or slow file holds back later hits, never the discovery of the
+    /// folders beside it: `/sub` is searched while `/a.txt` is still read.
+    #[test]
+    fn a_file_still_being_read_does_not_hold_up_its_subfolders() {
+        let (release_a, gate) = mpsc::channel();
+        let provider = Arc::new(GatedFileProvider {
+            inner: FakeVfs::builder()
+                .dir("/")
+                .file_with_content("/a.txt", "needle")
+                .dir("/sub")
+                .dir("/sub/deep")
+                .file_with_content("/sub/deep/b.txt", "needle")
+                .build(),
+            gate: Mutex::new(Some(gate)),
+            read: Mutex::new(Vec::new()),
+        });
+        let session = start_with_workers(
+            Arc::clone(&provider) as Arc<dyn VfsProvider + Send + Sync>,
+            FindQuery::new(root(), "", Some("needle".into())),
+            2,
+        );
+        assert!(
+            wait_for(
+                || lock_or_recover(&provider.read).contains(&"/sub/deep/b.txt".to_owned()),
+                POLL_TIMEOUT
+            ),
+            "/sub/deep/b.txt must be searched while /a.txt is still being read"
+        );
+        assert_eq!(
+            session.query_window(0, 10).total,
+            0,
+            "its hit must wait for /a.txt, which comes first in walk order"
+        );
+
+        drop(release_a);
+        wait_complete(&session);
+        assert_eq!(hit_paths(&session), ["/a.txt", "/sub/deep/b.txt"]);
+    }
+
+    /// Delegates to a [`FakeVfs`], recording each file read; reading `/a.txt`
+    /// blocks until the gate's sender drops.
+    struct GatedFileProvider {
+        inner: FakeVfs,
+        gate: Mutex<Option<Receiver<()>>>,
+        read: Mutex<Vec<String>>,
+    }
+
+    impl VfsProvider for GatedFileProvider {
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                metadata_no_follow: false,
+                read_bounded_no_follow: false,
+                ..self.inner.capabilities()
+            }
+        }
+
+        fn list(&self, path: &VPath, opts: ListOptions) -> helm_vfs::Result<ListingStream> {
+            self.inner.list(path, opts)
+        }
+
+        fn read(&self, path: &VPath) -> helm_vfs::Result<ReadHandle> {
+            lock_or_recover(&self.read).push(path.display());
+            if path.display() == "/a.txt" {
+                if let Some(gate) = lock_or_recover(&self.gate).take() {
+                    let _ = gate.recv();
+                }
+            }
+            self.inner.read(path)
+        }
+    }
+
     /// A chain of single-child directories never has two tasks to run at
     /// once, so the walk must never start a second thread for it.
     #[test]

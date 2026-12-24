@@ -215,23 +215,6 @@ const FIND_STREAM_EMIT_INTERVAL_MS: u64 = 50;
 /// mutex on every single subfolder.
 const CURRENT_DIR_UPDATE_INTERVAL_MS: u64 = 16;
 
-/// Maximum content-scan tasks claimed under one `walk` mutex acquisition.
-const SCAN_BATCH_SIZE: usize = 8;
-
-/// Dynamic scan batch cap: claim 1 file at a time when the backlog is small
-/// (so small directories and blocked/slow reads stay maximally parallel and
-/// publish ready prefixes immediately), and batch up to `SCAN_BATCH_SIZE` when
-/// there is ample queued work across all workers.
-#[inline]
-fn scan_batch_cap(queued_scans: usize, max_workers: usize) -> usize {
-    let workers = max_workers.max(1);
-    if queued_scans >= workers.saturating_mul(2) {
-        (queued_scans / workers).clamp(1, SCAN_BATCH_SIZE)
-    } else {
-        1
-    }
-}
-
 pub(crate) type FindEventNotifier = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
 /// Directories a worker may list ahead of the oldest one not yet published.
@@ -1788,7 +1771,7 @@ struct ScanItem {
 
 enum Task {
     List(DirTask),
-    Scans(Vec<ScanItem>),
+    Scan(ScanItem),
 }
 
 /// Scheduling state the walk's worker threads share.
@@ -1807,6 +1790,9 @@ struct Walk {
     outcomes: BTreeMap<u64, DirOutcome>,
     /// Number the next discovered directory gets.
     next_seq: u64,
+    /// Oldest directory whose subdirectories have no number yet. Runs ahead of
+    /// `next_publish`: files still being read hold back hits, not discovery.
+    next_expand: u64,
     /// Oldest directory not published yet.
     next_publish: u64,
     /// (scanned count at last observed progress, when it was observed) — the
@@ -1855,6 +1841,7 @@ impl Walk {
             scans: BTreeMap::new(),
             outcomes: BTreeMap::new(),
             next_seq: 1,
+            next_expand: 0,
             next_publish: 0,
             last_progress: (0, started),
             workers: 1,
@@ -1870,48 +1857,55 @@ impl Walk {
 
     /// The claimable task earliest in walk order: work that unblocks
     /// publishing goes first, which also keeps the backlog small.
-    fn claim(&mut self, max_workers: usize) -> Option<Task> {
+    ///
+    /// Files go out one at a time: a worker sitting on several of them holds
+    /// up whatever waits for the last one, and the lock costs far less.
+    fn claim(&mut self) -> Option<Task> {
         let horizon = self.next_publish.saturating_add(LOOKAHEAD);
         let dir_seq = self
             .dirs
             .front()
             .map(|task| task.seq)
             .filter(|&seq| seq < horizon);
-        let queued_scans = self.scans.len();
         if let Some(first_scan) = self.scans.first_entry() {
             if dir_seq.is_none_or(|dir_seq| first_scan.key().0 <= dir_seq) {
-                let cap = scan_batch_cap(queued_scans, max_workers);
-                let mut batch = Vec::with_capacity(cap);
                 let ((seq, slot), target) = first_scan.remove_entry();
-                batch.push(ScanItem { seq, slot, target });
-                while batch.len() < cap {
-                    let Some(next) = self.scans.first_entry() else {
-                        break;
-                    };
-                    if dir_seq.is_some_and(|dir_seq| next.key().0 > dir_seq) {
-                        break;
-                    }
-                    let ((seq, slot), target) = next.remove_entry();
-                    batch.push(ScanItem { seq, slot, target });
-                }
-                return Some(Task::Scans(batch));
+                return Some(Task::Scan(ScanItem { seq, slot, target }));
             }
         }
         dir_seq?;
         self.dirs.pop_front().map(Task::List)
     }
 
-    fn queued_units(&self, max_workers: usize) -> usize {
-        let cap = scan_batch_cap(self.scans.len(), max_workers);
-        self.dirs
-            .len()
-            .saturating_add(self.scans.len().div_ceil(cap))
+    fn queued(&self) -> usize {
+        self.dirs.len() + self.scans.len()
+    }
+
+    /// Number the subdirectories of every listed directory whose turn it is.
+    fn expand(&mut self) {
+        while let Some(outcome) = self.outcomes.get_mut(&self.next_expand) {
+            for sub in std::mem::take(&mut outcome.subdirs) {
+                self.dirs.push_back(DirTask {
+                    seq: self.next_seq,
+                    dir: sub.dir,
+                    os_dir: sub.os_dir,
+                    parent_handle: sub.parent_handle,
+                    rel_wide: sub.rel_wide,
+                    depth: sub.depth,
+                    root: self.current_root,
+                    git_worktree: outcome.git_worktree.clone(),
+                });
+                self.next_seq += 1;
+            }
+            self.next_expand += 1;
+        }
     }
 
     /// Publish every outcome that is next in walk order and fully scanned,
     /// and finish the walk once nothing is left. Returns whether anything
     /// published (which can make new work claimable).
     fn publish(&mut self, shared: &Shared) -> bool {
+        self.expand();
         let mut published = false;
         while let Some(mut next) = self.outcomes.first_entry() {
             if *next.key() != self.next_publish || shared.cancelled() {
@@ -1933,19 +1927,6 @@ impl Walk {
                 );
             } else {
                 shared.push_hits(hits);
-            }
-            for sub in outcome.subdirs {
-                self.dirs.push_back(DirTask {
-                    seq: self.next_seq,
-                    dir: sub.dir,
-                    os_dir: sub.os_dir,
-                    parent_handle: sub.parent_handle,
-                    rel_wide: sub.rel_wide,
-                    depth: sub.depth,
-                    root: self.current_root,
-                    git_worktree: outcome.git_worktree.clone(),
-                });
-                self.next_seq += 1;
             }
             self.next_publish += 1;
             published = true;
@@ -2135,7 +2116,7 @@ fn walk_worker(context: &Arc<WalkContext>) {
                     shared.work.notify_all();
                     return;
                 }
-                if let Some(task) = walk.claim(context.max_workers) {
+                if let Some(task) = walk.claim() {
                     break task;
                 }
                 walk.idle += 1;
@@ -2182,7 +2163,7 @@ fn walk_worker(context: &Arc<WalkContext>) {
             }
             // Spawn all needed workers in one go when a burst of work opens up
             // (e.g. root yielding 1,000 subdirs), rather than ramping 1->2->4->8.
-            let queued = walk.queued_units(context.max_workers);
+            let queued = walk.queued();
             let to_spawn = if walk.idle == 0 && queued > 0 && walk.workers < context.max_workers {
                 queued.min(context.max_workers - walk.workers)
             } else {
@@ -2316,16 +2297,9 @@ fn walk_worker(context: &Arc<WalkContext>) {
                     shared.work.notify_all();
                 }
             }
-            Task::Scans(batch) => {
+            Task::Scan(ScanItem { seq, slot, target }) => {
                 read_buf.resize(context.chunk_size.max(1), 0);
-                let mut results = Vec::with_capacity(batch.len());
-                for item in batch {
-                    if shared.cancelled() {
-                        break;
-                    }
-                    let (path, verdict) = scan_file(context, item.target, &mut read_buf);
-                    results.push((item.seq, item.slot, path, verdict));
-                }
+                let (path, mut verdict) = scan_file(context, target, &mut read_buf);
                 let mut walk = lock_or_recover(&shared.walk);
                 if walk.finished {
                     return;
@@ -2336,38 +2310,26 @@ fn walk_worker(context: &Arc<WalkContext>) {
                     shared.work.notify_all();
                     return;
                 }
-                let mut processed = 0u64;
-                for (seq, slot, path, mut verdict) in results {
-                    if let Some(outcome) = walk.outcomes.get_mut(&seq) {
-                        if let Some(hit) = outcome.hits.get_mut(slot) {
-                            match &mut verdict {
-                                ScanVerdict::Hit(position) => {
-                                    if let Some(hit) = hit {
-                                        hit.record_position(position.take());
-                                    }
+                if let Some(outcome) = walk.outcomes.get_mut(&seq) {
+                    if let Some(hit) = outcome.hits.get_mut(slot) {
+                        match &mut verdict {
+                            ScanVerdict::Hit(position) => {
+                                if let Some(hit) = hit {
+                                    hit.record_position(position.take());
                                 }
-                                ScanVerdict::Miss | ScanVerdict::Skip(..) => *hit = None,
                             }
+                            ScanVerdict::Miss | ScanVerdict::Skip(..) => *hit = None,
                         }
-                        if let ScanVerdict::Skip(reason, failure) = verdict {
-                            outcome.skips.push(Skip::new(
-                                shared,
-                                (slot, 1),
-                                || path,
-                                reason,
-                                failure,
-                            ));
-                        }
-                        outcome.waiting[slot] = false;
-                        outcome.pending_scans -= 1;
-                        processed += 1;
                     }
-                }
-                if processed > 0 {
+                    if let ScanVerdict::Skip(reason, failure) = verdict {
+                        outcome
+                            .skips
+                            .push(Skip::new(shared, (slot, 1), || path, reason, failure));
+                    }
+                    outcome.waiting[slot] = false;
+                    outcome.pending_scans -= 1;
                     if let Some(work) = &shared.content_work {
-                        if !shared.cancelled() {
-                            work.processed.fetch_add(processed, Ordering::SeqCst);
-                        }
+                        work.processed.fetch_add(1, Ordering::SeqCst);
                     }
                 }
                 let published = walk.publish(shared);
@@ -2904,7 +2866,7 @@ fn visit_local_dir_for_find(
 /// `NtOpenFile` + `NtQueryDirectoryFile`. Skips `Arc<OsStr>`, `VfsName`,
 /// `DirEntry`, and `VPath` allocations for every non-matching file, and
 /// streams discovered subdirectories to idle workers after each kernel batch
-/// when this directory is next to publish (preserving exact BFS walk order).
+/// when it is this directory's turn (preserving exact BFS walk order).
 fn try_list_dir_local(
     context: &Arc<WalkContext>,
     matchers: &mut Matchers,
@@ -3177,7 +3139,7 @@ fn try_list_dir_local(
                     hook(shared.scanned.load(Ordering::SeqCst));
                 }
                 // Stream discovered subdirs onto the work queue right after each
-                // kernel buffer when this directory is next to publish, so other
+                // kernel buffer when it is this directory's turn, so other
                 // workers start on subfolders before this listing finishes while
                 // preserving exact deterministic BFS numbering.
                 if outcome.subdirs.is_empty() || shared.cancelled() {
@@ -3185,7 +3147,7 @@ fn try_list_dir_local(
                 }
                 let (to_spawn, should_notify) = {
                     let mut walk = lock_or_recover(&shared.walk);
-                    if walk.finished || walk.next_publish != task.seq {
+                    if walk.finished || walk.next_expand != task.seq {
                         return;
                     }
                     let count = outcome.subdirs.len();
@@ -3206,7 +3168,7 @@ fn try_list_dir_local(
                     if let Some(work) = &shared.content_work {
                         work.folders_left.fetch_add(count as u64, Ordering::SeqCst);
                     }
-                    let queued = walk.queued_units(context.max_workers);
+                    let queued = walk.queued();
                     let spawn =
                         if walk.idle == 0 && queued > 0 && walk.workers < context.max_workers {
                             queued.min(context.max_workers - walk.workers)
