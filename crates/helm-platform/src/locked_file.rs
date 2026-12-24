@@ -319,6 +319,11 @@ fn finish_with_attributes(
         ..Default::default()
     };
     set(file, FileBasicInfo, &info)?;
+    keep(file)
+}
+
+/// Take the self-deletion back, the way it was asked for.
+fn keep(file: &Unfinished) -> io::Result<()> {
     if file.made_self_deleting {
         // Without the delete flag this takes "delete on close" back.
         let stay = FILE_DISPOSITION_INFO_EX {
@@ -706,7 +711,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cut.txt");
         let file = create_unfinished(&path).unwrap();
-        set_delete_on_close(&file, false).unwrap();
+        keep(&file).unwrap();
         drop(file);
         assert!(path.exists());
         assert!(discard_unfinished(&path).unwrap());
