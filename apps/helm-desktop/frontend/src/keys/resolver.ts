@@ -67,6 +67,13 @@ export interface ChordResolverOptions {
    */
   verticalStep?: (pane?: ExecutedPane) => number;
   /**
+   * Optional scope key for caching core's `ResolveChord` answers across
+   * repeated key presses. Returning `null` (or omitting the option) bypasses
+   * the cache and queries core every time. Call {@link ChordResolver.invalidateCache}
+   * whenever the keymap or tree focus state may have changed.
+   */
+  cacheKey?: () => string | null;
+  /**
    * Invoked when a resolved command contributes to the optimistic preview.
    * Absorbed movement calls it at absorption time; the later combined
    * dispatch does not call it again. `discardQueued` marks Home/End replacing
@@ -159,6 +166,9 @@ export class ChordResolver {
   #sequence: string[] = [];
   #pageRows: ((pane?: ExecutedPane) => number | undefined) | undefined;
   #verticalStep: ((pane?: ExecutedPane) => number) | undefined;
+  #cacheKey: (() => string | null) | undefined;
+  #cacheGeneration = 0;
+  #resolutionCache = new Map<string, ChordResolution>();
   #onWillExecute: ChordResolverOptions["onWillExecute"];
   #heldMovement = new Map<string, HeldResolution>();
   #holdGeneration = 0;
@@ -197,6 +207,7 @@ export class ChordResolver {
     this.#onUserCommandOutcome = options.onUserCommandOutcome;
     this.#pageRows = options.pageRows;
     this.#verticalStep = options.verticalStep;
+    this.#cacheKey = options.cacheKey;
     this.#onWillExecute = options.onWillExecute;
   }
 
@@ -208,6 +219,13 @@ export class ChordResolver {
   /** See {@link ChordResolver.#lastConfirmationReason}. */
   get lastConfirmationReason(): string | null {
     return this.#lastConfirmationReason;
+  }
+
+  /** Drop cached core chord resolutions after keymap or focus-context changes. */
+  invalidateCache(): void {
+    this.#cacheGeneration += 1;
+    this.#resolutionCache.clear();
+    this.#heldMovement.clear();
   }
 
   /** Abandon a partial sequence (a click elsewhere, a lost focus). */
@@ -626,11 +644,31 @@ export class ChordResolver {
   }
 
   async #resolve(candidate: string[]): Promise<ResolvedChord> {
+    const scope = this.#cacheKey?.() ?? null;
+    const cacheId = scope === null ? null : `${scope}\0${candidate.join("\0")}`;
+    if (cacheId !== null) {
+      const cached = this.#resolutionCache.get(cacheId);
+      if (cached !== undefined) {
+        return this.#applyResolution(cached);
+      }
+    }
+    const generation = this.#cacheGeneration;
     const result: QueryResult = await query({ ResolveChord: { sequence: candidate } });
     if (!("ChordResolution" in result)) {
       throw new Error(`expected a ChordResolution, got ${Object.keys(result)[0]}`);
     }
     const resolution = result.ChordResolution;
+    if (
+      cacheId !== null
+      && generation === this.#cacheGeneration
+      && (this.#cacheKey?.() ?? null) === scope
+    ) {
+      this.#resolutionCache.set(cacheId, resolution);
+    }
+    return this.#applyResolution(resolution);
+  }
+
+  #applyResolution(resolution: ChordResolution): ResolvedChord {
     if (resolution === "Pending" || resolution === "Unbound") {
       return { resolution, cacheableMovement: false };
     }
