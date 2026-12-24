@@ -57,4 +57,27 @@ describe("createJobRefreshCoalescer", () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(calls).toEqual([[7], [7]]);
   });
+
+  it("refreshes immediately with zero gap while still coalescing in-flight bursts", async () => {
+    const calls: number[][] = [];
+    let release!: () => void;
+    const invalidate = createJobRefreshCoalescer(async (jobs) => {
+      calls.push(jobs);
+      if (calls.length === 1) {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+    }, 0);
+
+    invalidate(1);
+    expect(calls).toEqual([[1]]);
+    invalidate(1);
+    invalidate(2);
+    expect(calls).toHaveLength(1);
+    release();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toEqual([[1], [1, 2]]);
+  });
 });

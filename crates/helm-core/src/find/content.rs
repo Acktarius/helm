@@ -142,6 +142,15 @@ impl ContentMatcher {
             }
         }
     }
+
+    /// Minimum byte length a file must have to match this content matcher
+    /// (positive for non-empty literal needles, `0` for regexes or empty needles).
+    pub(crate) fn min_match_len(&self) -> usize {
+        match &self.kind {
+            ContentKind::Literal { finder, .. } => finder.len(),
+            ContentKind::Regex(_) => 0,
+        }
+    }
 }
 
 /// Leading stream bytes checked for a NUL byte to tell binary from text —
@@ -220,11 +229,20 @@ impl ContentPosition {
     const START: Self = Self { line: 1, column: 1 };
 
     fn after(mut self, bytes: &[u8]) -> Self {
-        for &byte in bytes {
-            if byte == b'\n' {
-                self.line += 1;
+        let mut last_nl = None;
+        for pos in memchr::memchr_iter(b'\n', bytes) {
+            self.line += 1;
+            last_nl = Some(pos);
+        }
+        let tail = match last_nl {
+            Some(pos) => {
                 self.column = 1;
-            } else if byte & 0xC0 != 0x80 {
+                &bytes[pos + 1..]
+            }
+            None => bytes,
+        };
+        for &byte in tail {
+            if byte & 0xC0 != 0x80 {
                 // Count UTF-8 lead bytes, including ASCII. A continuation
                 // byte can be the first byte of a retained chunk.
                 self.column += 1;
@@ -280,6 +298,18 @@ impl ChunkRead for IoReader<'_> {
     }
 }
 
+struct FileReader<'a>(&'a mut std::fs::File);
+
+impl ChunkRead for FileReader<'_> {
+    fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize> {
+        std::io::Read::read(self.0, buf).map_err(|err| {
+            crate::error::CoreError::Vfs(helm_vfs::VfsError::Io {
+                message: err.to_string(),
+            })
+        })
+    }
+}
+
 pub(crate) fn content_scan(
     handle: &mut ReadHandle,
     matcher: &ContentMatcher,
@@ -287,7 +317,25 @@ pub(crate) fn content_scan(
     limit: u64,
     is_cancelled: impl FnMut() -> bool,
 ) -> Result<ContentScan> {
-    scan_source(handle, matcher, buf, limit, is_cancelled)
+    scan_source(handle, matcher, buf, limit, false, is_cancelled)
+}
+
+/// Same streaming content scan as [`content_scan`], directly over an open
+/// synchronous local disk [`std::fs::File`] without boxing a VFS `ReadSource`.
+///
+/// `short_read_is_eof` is enabled because synchronous `ReadFile` on a verified
+/// `FILE_TYPE_DISK` handle only returns fewer bytes than requested at EOF,
+/// saving a redundant second `ReadFile` syscall on every file smaller than
+/// `buf.len()`.
+pub(crate) fn content_scan_file(
+    file: &mut std::fs::File,
+    matcher: &ContentMatcher,
+    buf: &mut [u8],
+    limit: u64,
+    is_cancelled: impl FnMut() -> bool,
+) -> Result<ContentScan> {
+    let mut source = FileReader(file);
+    scan_source(&mut source, matcher, buf, limit, true, is_cancelled)
 }
 
 /// Same streaming content scan as [`content_scan`], over a borrowed
@@ -305,6 +353,7 @@ pub(crate) fn content_scan_reader(
         matcher,
         &mut vec![0; chunk_size.max(1)],
         limit,
+        false,
         is_cancelled,
     )
 }
@@ -314,6 +363,7 @@ fn scan_source(
     matcher: &ContentMatcher,
     buf: &mut [u8],
     limit: u64,
+    short_read_is_eof: bool,
     is_cancelled: impl FnMut() -> bool,
 ) -> Result<ContentScan> {
     match &matcher.kind {
@@ -327,14 +377,158 @@ fn scan_source(
                     excerpt: None,
                 }));
             }
-            let mut literal = LiteralScan::new(finder, *whole_words);
-            drive(source, &mut literal, buf, limit, is_cancelled)
+            let overlap = if *whole_words {
+                finder.len()
+            } else {
+                finder.len().saturating_sub(1)
+            };
+            if buf.len() > overlap {
+                drive_literal_inplace(
+                    source,
+                    finder,
+                    *whole_words,
+                    overlap,
+                    buf,
+                    limit,
+                    short_read_is_eof,
+                    is_cancelled,
+                )
+            } else {
+                let mut literal = LiteralScan::new(finder, *whole_words);
+                drive(source, &mut literal, buf, limit, is_cancelled)
+            }
         }
         ContentKind::Regex(regex) => {
             let mut lines = RegexScan::new(regex);
             drive(source, &mut lines, buf, limit, is_cancelled)
         }
     }
+}
+
+/// Zero-allocation, zero-copy literal scan in-place inside `buf`.
+///
+/// Slides only the `overlap` tail bytes when `buf` fills up instead of
+/// copying every chunk into a per-file `carry: Vec<u8>`, and skips all
+/// line/column counting on non-matching single-buffer files.
+#[allow(clippy::too_many_arguments)]
+fn drive_literal_inplace(
+    handle: &mut impl ChunkRead,
+    finder: &LiteralFinder,
+    whole_words: bool,
+    overlap: usize,
+    buf: &mut [u8],
+    limit: u64,
+    short_read_is_eof: bool,
+    mut is_cancelled: impl FnMut() -> bool,
+) -> Result<ContentScan> {
+    let chunk_cap = buf.len();
+    debug_assert!(chunk_cap > overlap);
+    let needle_len = finder.len();
+    let mut inspected: u64 = 0;
+    let mut probed = 0usize;
+    let mut utf8 = Utf8Check::default();
+    let mut matched: Option<ContentMatch> = None;
+    let mut remaining_bom: Option<&[u8]> = Some(b"\xEF\xBB\xBF");
+    let mut win_len = 0usize;
+    let mut scanned_up_to = 0usize;
+    let mut position = ContentPosition::START;
+    let mut context: Option<u8> = None;
+
+    let outcome = loop {
+        if is_cancelled() {
+            return Ok(ContentScan::Cancelled);
+        }
+        if matched.is_some() {
+            win_len = 0;
+            scanned_up_to = 0;
+        } else if win_len == chunk_cap {
+            let keep_from = win_len - overlap;
+            position = position.after(&buf[..keep_from]);
+            if overlap > 0 {
+                context = Some(buf[keep_from - 1]);
+            }
+            buf.copy_within(keep_from..win_len, 0);
+            win_len = overlap;
+            scanned_up_to = overlap;
+        }
+        let requested = chunk_cap - win_len;
+        let read = handle.read_chunk(&mut buf[win_len..chunk_cap])?;
+        if read == 0 {
+            if matched.is_none() && whole_words && win_len > 0 {
+                let from = scanned_up_to.saturating_sub(overlap);
+                if let Some(start) =
+                    window_match_from(&buf[..win_len], finder, true, context, true, from)
+                {
+                    matched = Some(position.found(&buf[..win_len], start, start + needle_len));
+                }
+            }
+            break if let Some(found) = matched {
+                ContentScan::Matched(found)
+            } else if utf8.finish() {
+                ContentScan::NotFound
+            } else {
+                ContentScan::InvalidEncoding
+            };
+        }
+        let allowed = limit.saturating_sub(inspected);
+        let take = usize::try_from(allowed).map_or(read, |allowed| allowed.min(read));
+        let over = take < read;
+        let reached_eof = short_read_is_eof && !over && read < requested;
+        inspected = inspected.saturating_add(take as u64);
+        let chunk = &buf[win_len..win_len + take];
+        if let Some(remaining) = remaining_bom.filter(|bytes| !bytes.is_empty()) {
+            let prefix = &chunk[..chunk.len().min(remaining.len())];
+            remaining_bom = remaining.strip_prefix(prefix);
+        }
+        if probed < BINARY_PROBE {
+            let probe = &chunk[..take.min(BINARY_PROBE - probed)];
+            if memchr::memchr(0, probe).is_some() {
+                return Ok(ContentScan::Binary);
+            }
+            probed += probe.len();
+        }
+        let new_win_len = win_len + take;
+        if matched.is_none() {
+            utf8.feed(chunk);
+            let from = scanned_up_to.saturating_sub(overlap);
+            if let Some(start) = window_match_from(
+                &buf[..new_win_len],
+                finder,
+                whole_words,
+                context,
+                reached_eof,
+                from,
+            ) {
+                matched = Some(position.found(&buf[..new_win_len], start, start + needle_len));
+            }
+        }
+        win_len = new_win_len;
+        scanned_up_to = new_win_len;
+        if over {
+            break matched.map_or(ContentScan::OverLimit, ContentScan::Matched);
+        }
+        if reached_eof {
+            break if let Some(found) = matched {
+                ContentScan::Matched(found)
+            } else if utf8.finish() {
+                ContentScan::NotFound
+            } else {
+                ContentScan::InvalidEncoding
+            };
+        }
+        if probed >= BINARY_PROBE {
+            if let Some(found) = matched.take() {
+                break ContentScan::Matched(found);
+            }
+        }
+    };
+    Ok(match (outcome, remaining_bom) {
+        (ContentScan::Matched(mut found), Some([])) if found.position.line == 1 => {
+            found.position.column = found.position.column.saturating_sub(1).max(1);
+            ContentScan::Matched(found)
+        }
+        (outcome, _) => outcome,
+    })
 }
 
 /// Whether the file holds the needle — [`content_scan`] reduced to a match.
@@ -411,7 +605,7 @@ fn drive(
         }
         if probed < BINARY_PROBE {
             let probe = &chunk[..take.min(BINARY_PROBE - probed)];
-            if probe.contains(&0) {
+            if memchr::memchr(0, probe).is_some() {
                 return Ok(ContentScan::Binary);
             }
             probed += probe.len();
@@ -677,8 +871,25 @@ fn window_match(
     left_context: Option<u8>,
     right_is_stream_end: bool,
 ) -> Option<usize> {
+    window_match_from(
+        window,
+        finder,
+        whole_words,
+        left_context,
+        right_is_stream_end,
+        0,
+    )
+}
+
+fn window_match_from(
+    window: &[u8],
+    finder: &LiteralFinder,
+    whole_words: bool,
+    left_context: Option<u8>,
+    right_is_stream_end: bool,
+    mut from: usize,
+) -> Option<usize> {
     let len = finder.len();
-    let mut from = 0usize;
     while let Some(pos) = finder.find_at(window, from) {
         if !whole_words {
             return Some(pos);
@@ -703,29 +914,40 @@ fn window_match(
     None
 }
 
+enum LiteralBackend {
+    Memmem(Box<memchr::memmem::Finder<'static>>),
+    Regex(Regex),
+    Plain,
+}
+
 /// A literal byte needle, compiled once and searched many times.
 ///
 /// Shared by find-content and viewer search so both surfaces use the same
-/// ASCII-only case folding rule. The search runs on `regex::bytes`, whose
-/// pure-literal patterns are SIMD scans (measured 3–4.5 GB/s against
-/// ~200 MB/s for the per-position compare this replaced).
+/// ASCII-only case folding rule. Case-sensitive literals use `memchr::memmem`
+/// (direct AVX2/SSE2 SIMD with zero regex cache lookup); case-insensitive
+/// literals use `regex::bytes` SIMD scanning.
 pub(crate) struct LiteralFinder {
     needle: Vec<u8>,
     case_sensitive: bool,
-    /// `None` for the empty needle, or when the regex refuses the pattern
-    /// (a needle past its size limit) — both fall back to the plain scan.
-    compiled: Option<Regex>,
+    backend: LiteralBackend,
 }
 
 impl LiteralFinder {
     pub(crate) fn new(needle: &[u8], case_sensitive: bool) -> Self {
-        let compiled = (!needle.is_empty())
-            .then(|| RegexBuilder::new(&literal_pattern(needle, case_sensitive)).build())
-            .and_then(std::result::Result::ok);
+        let backend = if needle.is_empty() {
+            LiteralBackend::Plain
+        } else if case_sensitive {
+            LiteralBackend::Memmem(Box::new(memchr::memmem::Finder::new(needle).into_owned()))
+        } else {
+            match RegexBuilder::new(&literal_pattern(needle, false)).build() {
+                Ok(re) => LiteralBackend::Regex(re),
+                Err(_) => LiteralBackend::Plain,
+            }
+        };
         Self {
             needle: needle.to_vec(),
             case_sensitive,
-            compiled,
+            backend,
         }
     }
 
@@ -736,17 +958,23 @@ impl LiteralFinder {
     /// The next match starting at or after `from`. Callers that need
     /// overlapping matches continue at `found + 1`.
     pub(crate) fn find_at(&self, haystack: &[u8], from: usize) -> Option<usize> {
-        match &self.compiled {
-            // `Regex::find_at` panics on a start past the end.
-            Some(_) if from > haystack.len() => None,
-            Some(regex) => regex.find_at(haystack, from).map(|found| found.start()),
-            None => scan_literal(haystack, &self.needle, self.case_sensitive, from),
+        if from > haystack.len() {
+            return None;
+        }
+        match &self.backend {
+            LiteralBackend::Memmem(finder) => finder.find(&haystack[from..]).map(|rel| from + rel),
+            LiteralBackend::Regex(regex) => {
+                regex.find_at(haystack, from).map(|found| found.start())
+            }
+            LiteralBackend::Plain => {
+                scan_literal(haystack, &self.needle, self.case_sensitive, from)
+            }
         }
     }
 
     #[cfg(test)]
     fn is_compiled(&self) -> bool {
-        self.compiled.is_some()
+        !matches!(self.backend, LiteralBackend::Plain)
     }
 }
 
@@ -1131,5 +1359,89 @@ mod tests {
             scan_with(&mut h, "cat", 64, WHOLE_WORDS),
             "whole-word must still fold ASCII case by default"
         );
+    }
+
+    struct CountingDiskSlice<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+        reads: usize,
+    }
+
+    impl ChunkRead for CountingDiskSlice<'_> {
+        fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize> {
+            self.reads += 1;
+            let n = (self.bytes.len() - self.pos).min(buf.len());
+            buf[..n].copy_from_slice(&self.bytes[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn short_read_is_eof_skips_second_read_and_matches_exact_verdicts() {
+        let cases: &[(&[u8], &str, bool)] = &[
+            (b"hello world", "world", false),
+            (b"hello world", "world", true),
+            (b"hello world", "missing", false),
+            (b"hello\x00world", "world", false),
+            (b"\xff\xfehello", "missing", false),
+            (b"1234567890abcdef", "abcdef", false), // exact buffer len (16) -> still issues 2nd EOF read
+            (b"1234567890abcdef", "missing", false),
+            (b"0123456789abcdef_tail_cat", "cat", true), // spans buffer boundary + whole-word at EOF
+            (b"0123456789abcdef_tail_cats", "cat", true),
+        ];
+        for &(data, needle, whole_words) in cases {
+            let matcher = ContentMatcher::new(
+                needle,
+                ContentMatchOptions {
+                    case_sensitive: true,
+                    whole_words,
+                },
+            );
+            let mut slow_src = CountingDiskSlice {
+                bytes: data,
+                pos: 0,
+                reads: 0,
+            };
+            let mut fast_src = CountingDiskSlice {
+                bytes: data,
+                pos: 0,
+                reads: 0,
+            };
+            let mut slow_buf = vec![0u8; 16];
+            let mut fast_buf = vec![0u8; 16];
+            let slow = scan_source(
+                &mut slow_src,
+                &matcher,
+                &mut slow_buf,
+                u64::MAX,
+                false,
+                || false,
+            )
+            .unwrap();
+            let fast = scan_source(
+                &mut fast_src,
+                &matcher,
+                &mut fast_buf,
+                u64::MAX,
+                true,
+                || false,
+            )
+            .unwrap();
+            assert_eq!(
+                fast, slow,
+                "data={data:?} needle={needle:?} whole_words={whole_words}"
+            );
+            if data.len() < 16 {
+                assert_eq!(
+                    fast_src.reads, 1,
+                    "sub-buffer file should complete in one read when short_read_is_eof is true"
+                );
+                assert!(
+                    slow_src.reads >= fast_src.reads,
+                    "non-disk path must read at least as many times"
+                );
+            }
+        }
     }
 }

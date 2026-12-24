@@ -5302,6 +5302,10 @@ impl VfsProvider for LocalProvider {
         self.resolve(path)
     }
 
+    fn is_direct_local_subtree(&self, _path: &VPath) -> bool {
+        true
+    }
+
     fn native_path_to_relative(&self, path: &Path) -> Result<VPath> {
         let root = self.resolve(&VPath::root())?;
         let relative = path

@@ -104,7 +104,7 @@ describe("listing workspace refresh gate", () => {
 
 describe("main listing invalidation wiring", () => {
   const source = readFileSync(new URL("./main.tsx", import.meta.url), "utf8");
-  const start = source.indexOf("void onListingInvalidated((tab) => {");
+  const start = source.indexOf("void onListingInvalidated((tab, generation) => {");
   const end = source.indexOf("\n    });", start);
   const handler = source.slice(start, end).replace(/\s+/g, "");
 

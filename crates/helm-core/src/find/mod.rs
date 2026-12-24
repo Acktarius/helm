@@ -44,10 +44,10 @@ pub use dates::{
 pub(crate) use extension_groups::extensions_of;
 pub use extension_groups::{extension_group_table, EXTENSION_GROUPS_SCHEMA_VERSION};
 
+pub(crate) use engine::{FindEventNotifier, IndexRoot, RootChoice};
 pub use engine::{
     FindFilters, FindHit, FindOptions, FindQuery, FindSession, FindSummary, FindTarget,
 };
-pub(crate) use engine::{IndexRoot, RootChoice};
 
 #[cfg(test)]
 mod tests {

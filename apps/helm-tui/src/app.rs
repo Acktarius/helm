@@ -1241,6 +1241,7 @@ impl App {
                 ApiEvent::EditSessionsChanged { .. } => edit_changed = true,
                 // Invalidate the frame. Only trees in the next layout query rows.
                 ApiEvent::FolderTreeChanged { .. } => saw_all_listings = true,
+                ApiEvent::FindUpdated { .. } => saw_all_listings = true,
             }
         }
         let saw_listing = saw_all_listings || saw_left_listing || saw_right_listing;

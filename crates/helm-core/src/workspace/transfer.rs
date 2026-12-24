@@ -1107,9 +1107,11 @@ impl Workspace {
             .map_err(crate::dispatch::from_ops)?;
         let reconciliation = reconciliation
             .or_else(|| self.plan_transfer_reconciliation(&capture, submission.request()));
+        let bulk_targets = Self::bulk_watch_targets(submission.request());
         let job = engine
             .submit_prepared_deferred(submission)
             .map_err(crate::dispatch::from_ops)?;
+        self.record_preparing_bulk_watch_targets(job, bulk_targets);
         self.record_operation_capture(job, reconciliation);
         self.release_transfer(capture.draft.capture);
         result.job = Some(job);

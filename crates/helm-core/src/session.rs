@@ -1383,6 +1383,11 @@ impl ListingSession {
         self.shared.test_watch_metadata_reads.load(Ordering::SeqCst)
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_coarse_watch(&self) -> bool {
+        self.shared.coarse_watch.load(Ordering::Acquire)
+    }
+
     /// The caller can request a rescan from a worker without prolonging this
     /// session's lifetime or keeping a detached provider mounted.
     pub(crate) fn rescan_request(&self) -> impl FnOnce() -> bool + Send + 'static {

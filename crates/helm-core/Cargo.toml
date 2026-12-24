@@ -36,6 +36,7 @@ rand = { workspace = true }
 notify = "8"
 sha2 = "0.10"
 chrono = { workspace = true }
+memchr = "2"
 regex = { workspace = true }
 pulldown-cmark = { version = "0.13", default-features = false }
 csv-core = "0.1.13"

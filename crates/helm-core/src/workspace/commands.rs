@@ -2687,11 +2687,15 @@ impl Workspace {
         };
         let spec = helm_ops::JobSpec::new(request, conflict).with_transfer_options(options);
         let id = if deferred {
-            engine.submit_deferred(spec)
+            let bulk_targets = Self::bulk_watch_targets(&spec.request);
+            let id = engine
+                .submit_deferred(spec)
+                .map_err(crate::dispatch::from_ops)?;
+            self.record_preparing_bulk_watch_targets(id, bulk_targets);
+            id
         } else {
-            engine.submit(spec)
-        }
-        .map_err(crate::dispatch::from_ops)?;
+            engine.submit(spec).map_err(crate::dispatch::from_ops)?
+        };
         self.record_operation_capture(id, capture);
         Ok(id)
     }

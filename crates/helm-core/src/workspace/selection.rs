@@ -2328,7 +2328,8 @@ mod tests {
             | TaggedEvent::EditSessionsChanged { .. }
             | TaggedEvent::FileColorsChanged { .. }
             | TaggedEvent::FolderTreeChanged { .. }
-            | TaggedEvent::TrashUpdated { .. } => false,
+            | TaggedEvent::TrashUpdated { .. }
+            | TaggedEvent::FindUpdated { .. } => false,
         };
         match poll_for_tagged_event(events, within, POLL_TICK, matches)? {
             TaggedEvent::Listing {
@@ -2349,7 +2350,8 @@ mod tests {
             | TaggedEvent::EditSessionsChanged { .. }
             | TaggedEvent::FileColorsChanged { .. }
             | TaggedEvent::FolderTreeChanged { .. }
-            | TaggedEvent::TrashUpdated { .. } => None,
+            | TaggedEvent::TrashUpdated { .. }
+            | TaggedEvent::FindUpdated { .. } => None,
         }
     }
 

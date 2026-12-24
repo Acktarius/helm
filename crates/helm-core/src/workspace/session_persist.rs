@@ -495,6 +495,7 @@ impl Workspace {
             multi_rename: Default::default(),
             last_multi_rename_apply_job: None,
             operation_captures: Vec::new(),
+            preparing_bulk_watch_targets: Vec::new(),
             watchless_rescan_cursor: 0,
             bulk_watched_rescan_cursor: 0,
             trash_override: None,

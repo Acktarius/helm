@@ -572,6 +572,23 @@ export interface FindController {
    */
   page: (offset: number) => Promise<void>;
   stopPolling: () => void;
+  /**
+   * Core notified that `session` landed hits or settled (`Event::FindUpdated`).
+   * Triggers an immediate single-flight refresh (or one trailing refresh if a
+   * read is already in flight) instead of waiting for the fallback poll timer.
+   */
+  onFindUpdated: (session: number, generation: number) => void;
+  /**
+   * Apply a desktop-pushed first-screen find snapshot (`helm://find-snapshot`)
+   * synchronously without extra IPC round-trips when it matches the active
+   * session at offset 0. Missing or out-of-range pushes fall back to queries.
+   */
+  onFindSnapshot: (snapshot: {
+    session: number;
+    generation: number;
+    status: FindStatus;
+    results: FindResultsPage;
+  }) => void;
   /** Dispatch `find.cancel` and stop polling. */
   cancel: () => Promise<void>;
   /**
@@ -2441,6 +2458,11 @@ export function createFindController(deps: {
   let backgroundFailures = 0;
   let dialogMemory: FindDialogMemory = { page: "search", view: "criteria", scrollTop: 0 };
   let fetchGeneration = 0;
+  let fetchInFlight = false;
+  let fetchQueued = false;
+  let statusInFlight = false;
+  let statusQueued = false;
+  let lastPushedFind: { session: number; generation: number } | null = null;
   let rootGeneration = 0;
   const rootPreviews = new Map<string, FindRootPathPreview>();
   const rootReads = new Map<string, Promise<void>>();
@@ -2675,6 +2697,11 @@ export function createFindController(deps: {
    * results; any other failure keeps them, labelled not refreshed.
    */
   async function readStatus(): Promise<void> {
+    if (statusInFlight) {
+      statusQueued = true;
+      return;
+    }
+    statusInFlight = true;
     const gen = ++fetchGeneration;
     try {
       const result = await deps.query({ FindStatus: {} });
@@ -2700,6 +2727,14 @@ export function createFindController(deps: {
       backgroundFailures += 1;
       if (backgroundFailures >= FIND_BACKGROUND_MAX_FAILURES) stopBackground();
       commit({ ...state, loading: false, error: errorMessage(err), errorField: null, errorRoot: null, stale: true });
+    } finally {
+      statusInFlight = false;
+      if (statusQueued) {
+        statusQueued = false;
+        if (!state.open && hiddenWatch && !state.complete) {
+          void readStatus();
+        }
+      }
     }
   }
 
@@ -2714,6 +2749,8 @@ export function createFindController(deps: {
     opts: { fromPoll?: boolean; pinned?: boolean } = {},
   ): Promise<void> {
     const gen = ++fetchGeneration;
+    fetchInFlight = true;
+    fetchQueued = false;
     if (!opts.fromPoll) {
       commit({
         ...state,
@@ -2724,42 +2761,73 @@ export function createFindController(deps: {
         failure: null,
         offset,
       });
-    } else {
+    } else if (state.offset !== offset) {
       commit({ ...state, offset });
     }
 
     try {
-      const statusResult = await deps.query({ FindStatus: {} });
+      const knownSession = state.session;
+      let statusResult: QueryResult;
+      let pageResult: QueryResult;
+      if (knownSession != null && opts.pinned !== true) {
+        // Common poll/event path: read status and the current page in one
+        // parallel IPC round-trip. If another session replaced `knownSession`
+        // in between, fall back to reading the new session from `status`.
+        const [sr, pr] = await Promise.all([
+          deps.query({ FindStatus: {} }),
+          deps
+            .query({ FindResults: { session: knownSession, offset, len: FIND_WINDOW_LEN } })
+            .catch((err) => ({ __err: err })),
+        ]);
+        if (gen !== fetchGeneration) return;
+        statusResult = sr;
+        if (!("FindStatus" in statusResult)) {
+          throw new Error(`expected a FindStatus result, got ${Object.keys(statusResult)[0]}`);
+        }
+        const status = statusResult.FindStatus;
+        if ("__err" in pr || !("FindResults" in pr) || status.session !== knownSession) {
+          pageResult = await deps.query({
+            FindResults: { session: status.session, offset, len: FIND_WINDOW_LEN },
+          });
+        } else {
+          pageResult = pr;
+        }
+      } else {
+        statusResult = await deps.query({ FindStatus: {} });
+        if (gen !== fetchGeneration) return;
+        if (!("FindStatus" in statusResult)) {
+          throw new Error(`expected a FindStatus result, got ${Object.keys(statusResult)[0]}`);
+        }
+        const status = statusResult.FindStatus;
+        // Name the session the status came from: a search that replaced it in
+        // between is refused (StaleFindSession) instead of mixed in. A page
+        // turn also names the view it continues; once core's view has moved
+        // on (a refine, newly absorbed hits) the current view is read at the
+        // same place instead of one page of each.
+        const view =
+          opts.pinned === true && state.session === status.session ? state.viewGeneration : null;
+        try {
+          pageResult = await deps.query({
+            FindResults: {
+              session: status.session,
+              offset,
+              len: FIND_WINDOW_LEN,
+              ...(view != null ? { view } : {}),
+            },
+          });
+        } catch (err) {
+          if (view == null || !isStaleFindView(err)) throw err;
+          if (gen !== fetchGeneration) return;
+          pageResult = await deps.query({
+            FindResults: { session: status.session, offset, len: FIND_WINDOW_LEN },
+          });
+        }
+      }
       if (gen !== fetchGeneration) return;
       if (!("FindStatus" in statusResult)) {
         throw new Error(`expected a FindStatus result, got ${Object.keys(statusResult)[0]}`);
       }
       const status = statusResult.FindStatus;
-      // Name the session the status came from: a search that replaced it in
-      // between is refused (StaleFindSession) instead of mixed in. A page
-      // turn also names the view it continues; once core's view has moved
-      // on (a refine, newly absorbed hits) the current view is read at the
-      // same place instead of one page of each.
-      const view =
-        opts.pinned === true && state.session === status.session ? state.viewGeneration : null;
-      let pageResult: QueryResult;
-      try {
-        pageResult = await deps.query({
-          FindResults: {
-            session: status.session,
-            offset,
-            len: FIND_WINDOW_LEN,
-            ...(view != null ? { view } : {}),
-          },
-        });
-      } catch (err) {
-        if (view == null || !isStaleFindView(err)) throw err;
-        if (gen !== fetchGeneration) return;
-        pageResult = await deps.query({
-          FindResults: { session: status.session, offset, len: FIND_WINDOW_LEN },
-        });
-      }
-      if (gen !== fetchGeneration) return;
       if (!("FindResults" in pageResult)) {
         throw new Error(`expected a FindResults result, got ${Object.keys(pageResult)[0]}`);
       }
@@ -2816,6 +2884,80 @@ export function createFindController(deps: {
         failed: false,
         polling: false,
       });
+    } finally {
+      if (gen === fetchGeneration) {
+        fetchInFlight = false;
+        if (fetchQueued) {
+          fetchQueued = false;
+          if (state.open && !state.complete) {
+            void fetchWindow(state.offset, { fromPoll: true });
+          }
+        }
+      }
+    }
+  }
+
+  function onFindSnapshot(snapshot: {
+    session: number;
+    generation: number;
+    status: FindStatus;
+    results: FindResultsPage;
+  }): void {
+    if (state.complete && state.session === snapshot.session) return;
+    if (state.session != null && state.session !== snapshot.session) return;
+    if (state.session == null && !state.loading) return;
+    if (
+      lastPushedFind != null
+      && lastPushedFind.session === snapshot.session
+      && snapshot.generation < lastPushedFind.generation
+    ) {
+      return;
+    }
+    if (state.open) {
+      if (state.offset !== 0) return;
+      if (snapshot.results.hits.length > FIND_WINDOW_LEN) return;
+      fetchGeneration += 1;
+      fetchInFlight = false;
+      fetchQueued = false;
+      const next = applyFindPage(snapshot.status, snapshot.results, state);
+      const willPoll = !next.complete && next.open;
+      lastPushedFind = { session: snapshot.session, generation: snapshot.generation };
+      commit({ ...next, polling: willPoll });
+      if (!willPoll) {
+        stopPolling();
+      } else if (timer == null) {
+        beginPolling(pollMs);
+      }
+    } else if (hiddenWatch && state.session === snapshot.session) {
+      lastPushedFind = { session: snapshot.session, generation: snapshot.generation };
+      backgroundFailures = 0;
+      commit(applyFindStatus(snapshot.status, state));
+      if (state.complete) stopBackground();
+    }
+  }
+
+  function onFindUpdated(session: number, generation: number): void {
+    if (
+      lastPushedFind != null
+      && lastPushedFind.session === session
+      && lastPushedFind.generation >= generation
+    ) {
+      return;
+    }
+    if (state.complete && state.session === session) return;
+    if (state.session != null && state.session !== session) return;
+    if (state.open) {
+      if (fetchInFlight) {
+        fetchQueued = true;
+      } else {
+        if (timer != null) {
+          unschedule(timer);
+          timer = null;
+        }
+        void fetchWindow(state.offset, { fromPoll: true });
+      }
+    } else if (hiddenWatch && state.session != null && !state.complete) {
+      void readStatus();
     }
   }
 
@@ -2864,8 +3006,9 @@ export function createFindController(deps: {
     if (expectations.length > 0) built.args.alias_expectations = expectations;
     if (await dispatchStart(built.args)) {
       submittedDraft = draft;
-      commit({ ...state });
-      await fetchWindow(0);
+      if (!state.complete) {
+        await fetchWindow(0);
+      }
     }
   }
 
@@ -2923,12 +3066,12 @@ export function createFindController(deps: {
     stopPolling();
     stopBackground();
     fetchGeneration += 1;
+    lastPushedFind = null;
     for (const text of rootTexts()) {
       const preview = rootPreviews.get(text);
       if (preview?.aliasFailure || (preview?.resolution && preview.destination?.availability.kind !== "available")) rootPreviews.delete(text);
     }
     lastStartArgs = args;
-    commit({ ...state, actionError: null, discarded: false });
     // The draft is submitted now: what a load said about it is spent.
     savedState = { ...savedState, notice: null };
     // Accepted: a new session replaced the old one — drop its results, its
@@ -2936,6 +3079,8 @@ export function createFindController(deps: {
     hidePreview();
     commit({
       ...state,
+      actionError: null,
+      discarded: false,
       complete: false,
       phase: null,
       hits: [],
@@ -3626,6 +3771,8 @@ export function createFindController(deps: {
     showPreview,
     hidePreview,
     stopPolling,
+    onFindUpdated,
+    onFindSnapshot,
     cancel,
     discard,
     setCursor,

@@ -616,9 +616,22 @@ impl Workspace {
             .with_filters(filters);
         // Validates the name regex (typed error, nothing spawned) before the
         // prior session is cancelled.
-        let session =
-            FindSession::start_with_index(self.vfs_provider(), query, choices, git, started)?
-                .with_submitted(submitted);
+        let bus = self.bus.global_sender();
+        let on_update: crate::find::FindEventNotifier = Arc::new(move |session, generation| {
+            let _ = bus.send(super::events::TaggedEvent::FindUpdated {
+                session,
+                generation,
+            });
+        });
+        let session = FindSession::start_with_index(
+            self.vfs_provider(),
+            query,
+            choices,
+            git,
+            started,
+            Some(on_update),
+        )?
+        .with_submitted(submitted);
         if let Some(prev) = self.find_session.take() {
             prev.cancel();
         }
@@ -2794,6 +2807,47 @@ mod tests {
             tab.cursor_name.as_deref(),
             Some("b.txt"),
             "the persisted cursor is the underlying listing's, not a find hit"
+        );
+    }
+
+    #[test]
+    fn find_start_emits_find_updated_event_on_completion() {
+        let vfs = FakeVfs::builder()
+            .dir("/")
+            .dir("/here")
+            .file("/here/match.txt", 1)
+            .file("/here/other.log", 1)
+            .build();
+        let mut ws = workspace(vfs, "/here", "/");
+        let events = ws.subscribe();
+        let registry = build_registry().expect("registry");
+
+        registry
+            .dispatch(
+                &mut ws,
+                "find.start",
+                json!({ "name": "*.txt", "root": "/here" }),
+            )
+            .expect("find.start");
+        let session_id = ws.find_session().expect("session").source_id();
+        wait_find(ws.find_session().expect("session"));
+        let expected_gen = ws.find_session().expect("session").generation();
+
+        let matched = crate::workspace::events::test_support::poll_for_tagged_event(
+            &events,
+            Duration::from_secs(2),
+            Duration::from_millis(5),
+            |event| {
+                matches!(
+                    event,
+                    crate::TaggedEvent::FindUpdated { session, generation }
+                        if *session == session_id && *generation == expected_gen
+                )
+            },
+        );
+        assert!(
+            matched.is_some(),
+            "settled find session must emit TaggedEvent::FindUpdated with final generation"
         );
     }
 }

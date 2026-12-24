@@ -698,6 +698,10 @@ pub struct Workspace {
     /// Engine terminal-sequence watermark already reflected into watchless tabs
     /// (archives, SFTP, or watch-degraded folders).
     watchless_rescan_cursor: u64,
+    /// Bulk-job target folders registered while a deferred job is still in
+    /// `Preparing` so watched tabs enter coarse mode before the first file
+    /// mutation lands (rather than after the first watch debounce storm).
+    preparing_bulk_watch_targets: Vec<(helm_api::JobId, Vec<VPath>)>,
     /// Engine terminal-sequence watermark already reflected into watched tabs
     /// after bulk operations settle (reconciling coarse watch mode and any OS
     /// notification overflow).
@@ -1175,6 +1179,7 @@ impl Workspace {
             multi_rename: Default::default(),
             last_multi_rename_apply_job: None,
             operation_captures: Vec::new(),
+            preparing_bulk_watch_targets: Vec::new(),
             watchless_rescan_cursor: 0,
             bulk_watched_rescan_cursor: 0,
             trash_override: None,

@@ -2614,6 +2614,7 @@ dependencies = [
  "image",
  "insta",
  "kamadak-exif",
+ "memchr",
  "notify",
  "proptest",
  "pulldown-cmark",

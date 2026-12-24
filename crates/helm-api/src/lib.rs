@@ -6081,6 +6081,10 @@ pub enum Event {
         tab: TabId,
         generation: u64,
     },
+    /// A find session landed hits or settled. Invalidation-only: consumers
+    /// recover status and bounded pages via [`Query::FindStatus`] /
+    /// [`Query::FindResults`] (ADR-0004).
+    FindUpdated { session: u64, generation: u64 },
 }
 
 /// Semantic colour role resolved by the active frontend theme.
