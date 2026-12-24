@@ -610,9 +610,9 @@ fn windows_directory_identity(
     })
 }
 
-/// NTFS keeps a file ID across a same-volume rename and never reuses it with
-/// the same creation time, so the token is intrinsic: volume serial, 128-bit
-/// file ID and creation time, read without following a final link. Content
+/// NTFS keeps a file ID across a same-volume rename and never gives it to
+/// another file, so the token is intrinsic: volume serial, 128-bit file ID and
+/// (for information, see [`same_relocated_entry`]) creation time, read without following a final link. Content
 /// changes keep it; a replacement (a new object under the name) does not.
 #[cfg(windows)]
 fn current_relocation_identity(path: &Path, vpath: &VPath) -> Result<Option<String>> {
@@ -628,6 +628,21 @@ fn current_relocation_identity(path: &Path, vpath: &VPath) -> Result<Option<Stri
 #[cfg(windows)]
 fn windows_relocation_token([volume, low, high, birth]: [u64; 4]) -> String {
     format!("local-windows-fileid-v1:{volume:016x}:{high:016x}{low:016x}:{birth:016x}")
+}
+
+/// Whether two relocation tokens name the same entry.
+///
+/// The creation time at the end may differ: on a name freed within the last 15
+/// seconds Windows gives a file the creation time of the one that was there
+/// before. The file ID alone tells entries apart, because NTFS changes part of
+/// it each time it reuses a record.
+fn same_relocated_entry(current: &str, recorded: &str) -> bool {
+    current == recorded
+        || cfg!(windows)
+            && current
+                .rsplit_once(':')
+                .zip(recorded.rsplit_once(':'))
+                .is_some_and(|((current, _), (recorded, _))| current == recorded)
 }
 
 #[cfg(windows)]
@@ -2025,7 +2040,7 @@ impl LocalProvider {
             ));
         }
         let matches = match current_relocation_identity(&quarantine, from) {
-            Ok(current) => current.is_some_and(|current| current == identity),
+            Ok(current) => current.is_some_and(|current| same_relocated_entry(&current, identity)),
             Err(error) => {
                 return Err(self.rollback_relocation_quarantine(
                     &quarantine,
@@ -2914,7 +2929,7 @@ impl LocalProvider {
         bound_root.revalidate().ok()?;
         let (entry, _, current) = helm_platform::fs_no_follow::open_for_rename(&real_from).ok()?;
         let current = current.filter(|id| id[0] == bound_root.accepted_directory.device)?;
-        if windows_relocation_token(current) != identity
+        if !same_relocated_entry(&windows_relocation_token(current), identity)
             || !helm_platform::fs_no_follow::opened_in_place(&entry, &real_from)
             || !bound_root.strong_path_supported(to)
         {
@@ -4012,15 +4027,25 @@ impl VfsProvider for LocalProvider {
 
     fn inspect_relocation_identity(&self, path: &VPath, recorded: &str) -> Result<String> {
         #[cfg(windows)]
-        if recorded.starts_with(WINDOWS_DIRECTORY_RELOCATION) {
-            return self.capture_directory_relocation_identity(path);
-        }
+        let directory = recorded.starts_with(WINDOWS_DIRECTORY_RELOCATION);
         #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
-        if recorded.starts_with(unix_folder_relocation::NATIVE_DIRECTORY_PREFIX) {
-            return self.capture_directory_relocation_identity(path);
-        }
-        let _ = recorded;
-        self.capture_relocation_identity(path)
+        let directory = recorded.starts_with(unix_folder_relocation::NATIVE_DIRECTORY_PREFIX);
+        #[cfg(not(any(
+            windows,
+            all(target_os = "linux", target_env = "gnu"),
+            target_os = "macos"
+        )))]
+        let directory = false;
+        let current = if directory {
+            self.capture_directory_relocation_identity(path)?
+        } else {
+            self.capture_relocation_identity(path)?
+        };
+        Ok(if same_relocated_entry(&current, recorded) {
+            recorded.to_owned()
+        } else {
+            current
+        })
     }
 
     #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
@@ -4097,7 +4122,7 @@ impl VfsProvider for LocalProvider {
             let source = self.resolve(from)?;
             let destination = self.resolve(to)?;
             let current = windows_directory_key(&source, from)?;
-            if windows_directory_token(current) != identity {
+            if !same_relocated_entry(&windows_directory_token(current), identity) {
                 return Ok(GuardedRelocationOutcome::Stale);
             }
             let parent = destination.parent().ok_or(VfsError::Unsupported {
@@ -4819,11 +4844,7 @@ impl VfsProvider for LocalProvider {
                     match rename_res {
                         Ok(()) => {
                             let identity = if strong_src {
-                                id_opt.map(|[volume, low, high, birth]| {
-                                    format!(
-                                        "local-windows-fileid-v1:{volume:016x}:{high:016x}{low:016x}:{birth:016x}"
-                                    )
-                                })
+                                id_opt.map(windows_relocation_token)
                             } else {
                                 None
                             };

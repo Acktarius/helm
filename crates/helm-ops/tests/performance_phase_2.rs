@@ -499,3 +499,60 @@ fn delete_children_executes_deferred_and_removes_targets_cleanly() {
         b"stay"
     );
 }
+
+/// On a name freed within the last 15 seconds Windows gives a file the creation
+/// time of the one that was there before. Undo took it for another file.
+#[test]
+fn moves_onto_names_freed_a_moment_ago_can_be_undone() {
+    for count in [1, 80] {
+        let root = tempfile::tempdir().expect("root");
+        let (src, dst) = (root.path().join("src"), root.path().join("dst"));
+        std::fs::create_dir_all(&src).expect("src");
+        std::fs::create_dir_all(&dst).expect("dst");
+        let name = |i: usize| format!("f_{i:03}.txt");
+        for i in 0..count {
+            std::fs::write(dst.join(name(i)), "old").expect("old");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        for i in 0..count {
+            std::fs::write(src.join(name(i)), "new").expect("new");
+            std::fs::remove_file(dst.join(name(i))).expect("free the name");
+        }
+        let local = Arc::new(LocalProvider::new(root.path().to_path_buf()));
+        let identity = ProviderIdentity::new(local.stable_undo_identity().expect("identity"));
+        let queue = tempfile::tempdir().expect("queue");
+        let engine = Engine::open_with_provider_identity(
+            local,
+            identity,
+            Journal::open(queue.path().join("queue.jsonl")).expect("journal"),
+            |_| {},
+        )
+        .expect("engine");
+        let job = engine
+            .submit(JobSpec::new(
+                JobRequest::Move {
+                    sources: (0..count)
+                        .map(|i| vp(&format!("/src/{}", name(i))))
+                        .collect(),
+                    destination: vp("/dst"),
+                },
+                ConflictPolicy::Fail,
+            ))
+            .expect("move");
+        assert_eq!(engine.wait(job), Some(JobState::Completed));
+        let undo = engine
+            .submit_undo()
+            .unwrap_or_else(|error| panic!("{count}: {error}"));
+        assert_eq!(engine.wait(undo), Some(JobState::Completed));
+        for i in 0..count {
+            assert!(src.join(name(i)).exists() && !dst.join(name(i)).exists());
+        }
+        let redo = engine
+            .submit_redo()
+            .unwrap_or_else(|error| panic!("{count}: {error}"));
+        assert_eq!(engine.wait(redo), Some(JobState::Completed));
+        for i in 0..count {
+            assert!(dst.join(name(i)).exists());
+        }
+    }
+}
