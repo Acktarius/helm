@@ -67,7 +67,7 @@ pub(super) fn item_width(
                         // NTFS contends on directory and log updates at higher widths.
                         #[cfg(windows)]
                         let width = width
-                            .min(4)
+                            .min(3)
                             .min(std::thread::available_parallelism().map_or(1, usize::from));
                         return width;
                     }
@@ -125,6 +125,7 @@ pub(super) struct ItemStreams {
     pub split: Option<crate::split_combine::SplitReadStream>,
     unpack: Option<UnpackStream>,
     zip_workers: HashMap<VPath, LocalZipUnpackWorker>,
+    folders: helm_platform::file_batch::FolderBatch,
     verified_ancestors: HashSet<VPath>,
 }
 
@@ -168,6 +169,7 @@ impl ItemStreams {
             destination,
             *each_to_separate_subdir,
             &mut self.verified_ancestors,
+            cfg!(windows) && !ctx.fast_write && ctx.staging_tag.is_some(),
         )?
         else {
             return Ok(None);
@@ -192,7 +194,12 @@ impl ItemStreams {
         let Some(bytes) = worker.read_member_into_buf(segments)? else {
             return Ok(None);
         };
-        Ok(crate::runner::write_direct_bytes(item, ctx, bytes))
+        Ok(crate::runner::write_direct_bytes(
+            item,
+            ctx,
+            bytes,
+            &self.folders,
+        ))
     }
 
     pub(super) fn provider(
@@ -219,6 +226,7 @@ impl ItemStreams {
             destination,
             *each_to_separate_subdir,
             &mut self.verified_ancestors,
+            false,
         )?
         else {
             return Ok(None);

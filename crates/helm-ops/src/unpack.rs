@@ -336,7 +336,7 @@ fn validate_target_cached(
     destination: &VPath,
     target: &VPath,
     verified_ancestors: &mut HashSet<VPath>,
-    absent_file_at_scan: bool,
+    defer_leaf: bool,
 ) -> helm_vfs::Result<()> {
     let tail = target
         .segments()
@@ -349,27 +349,32 @@ fn validate_target_cached(
         Ok(_) | Err(VfsError::Unsupported { .. }) => {}
         Err(error) => return Err(error),
     }
+    // A worker can continue after a refused member. Never let a failed
+    // check make a link look like an already verified parent.
+    let mut check_parent = |path: &VPath| -> helm_vfs::Result<()> {
+        if !verified_ancestors.contains(path) {
+            refuse_existing_link(provider, path)?;
+            verified_ancestors.insert(path.clone());
+        }
+        Ok(())
+    };
     let mut prefix = destination.clone();
-    if verified_ancestors.insert(prefix.clone()) {
-        refuse_existing_link(provider, &prefix)?;
-    }
+    check_parent(&prefix)?;
     let last_index = tail.len() - 1;
     for (idx, segment) in tail.iter().enumerate() {
         let name = segment.display();
         if name.is_empty() || name == "." || unsafe_segment(&name) {
             return Err(traversal(target.display()));
         }
-        // An empty destination has no existing files. Still check all
-        // ancestors before planning directory creation. Execution checks
-        // the live leaf again before writing, with a fresh ancestor cache.
-        if absent_file_at_scan && idx == last_index {
+        // Planning may know the directory was empty. At execution only a
+        // new exclusive member can defer the leaf check to FILE_CREATE.
+        // Both paths always validate the segments and ancestor directories.
+        if defer_leaf && idx == last_index {
             continue;
         }
         prefix.push(segment.clone());
         if idx < last_index {
-            if verified_ancestors.insert(prefix.clone()) {
-                refuse_existing_link(provider, &prefix)?;
-            }
+            check_parent(&prefix)?;
         } else {
             refuse_existing_link(provider, &prefix)?;
         }
@@ -377,7 +382,10 @@ fn validate_target_cached(
     Ok(())
 }
 
-fn refuse_existing_link(provider: &dyn VfsProvider, path: &VPath) -> helm_vfs::Result<()> {
+pub(crate) fn refuse_existing_link(
+    provider: &dyn VfsProvider,
+    path: &VPath,
+) -> helm_vfs::Result<()> {
     let metadata = match provider.metadata_no_follow(path) {
         Err(VfsError::Unsupported { .. }) => provider.metadata(path),
         result => result,
@@ -400,9 +408,16 @@ pub(crate) fn item_archive_cached<'a>(
     destination: &VPath,
     separate: bool,
     verified_ancestors: &mut HashSet<VPath>,
+    defer_leaf: bool,
 ) -> helm_vfs::Result<Option<&'a VPath>> {
     let target = item.target();
-    validate_target_cached(provider, destination, target, verified_ancestors, false)?;
+    validate_target_cached(
+        provider,
+        destination,
+        target,
+        verified_ancestors,
+        defer_leaf,
+    )?;
     if sources
         .iter()
         .any(|source| target.segments().starts_with(source.segments()))
@@ -468,4 +483,35 @@ pub(crate) fn mount_direct_member(
     mounts.mount(VPath::root(), Arc::clone(provider));
     mounts.mount(member_path, Arc::new(member));
     MountedProvider::new(mounts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helm_testkit::FakeVfs;
+
+    #[test]
+    fn exclusive_member_defers_only_the_leaf_and_fallback_checks_it() {
+        let vfs = FakeVfs::builder()
+            .dir("/out")
+            .symlink("/out/link", Some(helm_vfs::TargetKind::File))
+            .symlink("/out/dir", Some(helm_vfs::TargetKind::Dir))
+            .build();
+        let root = VPath::parse("/out").expect("root");
+        let leaf = VPath::parse("/out/link").expect("leaf");
+        let nested = VPath::parse("/out/dir/member").expect("nested");
+        let mut verified = HashSet::new();
+        validate_target_cached(&vfs, &root, &leaf, &mut verified, true).expect("deferred");
+        assert!(matches!(
+            refuse_existing_link(&vfs, &leaf),
+            Err(VfsError::LinkRefused { .. })
+        ));
+        // A rejected ancestor must not become trusted for the next member.
+        for _ in 0..2 {
+            assert!(matches!(
+                validate_target_cached(&vfs, &root, &nested, &mut verified, true),
+                Err(VfsError::LinkRefused { .. })
+            ));
+        }
+    }
 }

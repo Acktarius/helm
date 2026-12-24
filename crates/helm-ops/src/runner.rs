@@ -358,6 +358,7 @@ pub(crate) fn write_direct_bytes(
     item: &PlanItem,
     ctx: &ItemContext<'_>,
     bytes: &[u8],
+    folders: &helm_platform::file_batch::FolderBatch,
 ) -> Option<Executed> {
     if ctx.control.interrupted() {
         return Some(Executed::Interrupted);
@@ -373,11 +374,19 @@ pub(crate) fn write_direct_bytes(
     let target = item.target();
     let direct_new_file = ctx.fast_write;
     if !direct_new_file && ctx.staging_tag.is_some() {
-        if let Some(result) = ctx
-            .provider
-            .try_publish_member(target, bytes, &|| ctx.control.interrupted())
-        {
+        if let Some(result) = ctx.provider.try_publish_member_in(
+            target,
+            bytes,
+            &|| ctx.control.interrupted(),
+            folders,
+        ) {
             return direct_publication(ctx, target, len, result);
+        }
+        // No exclusive handle was acquired. Restore the ordinary live
+        // symlink check before any fallback write or conflict handling.
+        #[cfg(windows)]
+        if let Err(error) = crate::unpack::refuse_existing_link(ctx.provider, target) {
+            return Some(Executed::Failed(error));
         }
     }
     let mut writer = match ctx.provider.write(
