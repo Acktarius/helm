@@ -9423,10 +9423,63 @@ const MAX_MOVE_BATCH_ITEMS: usize = 4096;
 /// Maximum leaf deletions executed per worker slice inside [`delete_batch_step`].
 const DELETE_SLICE_MAX: usize = 256;
 
-/// How many threads change folders at once on Windows. NTFS keeps one
-/// `$Mft`/`$LogFile` per drive: three at once is fastest for work spread over
-/// many folders, and a fourth can make a tree take twice as long.
+/// How many threads change folders at once on Windows, to begin with. NTFS keeps
+/// one `$Mft`/`$LogFile` per drive: three at once is fastest for renames and
+/// deletes spread over many folders, and a fourth can make them take twice as
+/// long. Copies also read and have their bytes scanned, and gain from a fourth.
+/// Long jobs find a better number themselves ([`crate::pace`]).
 const WINDOWS_CHANGE_WORKERS: usize = 3;
+const WINDOWS_COPY_WORKERS: usize = 4;
+
+/// How many workers take the `slices` of a batch that adds, moves or removes
+/// small files in `folders` different places.
+fn change_pace(
+    shared: &Shared,
+    kind: BatchKind,
+    items: &[PlanItem],
+    slices: usize,
+    folders: usize,
+    width: usize,
+) -> crate::pace::Pace {
+    use crate::pace::Pace;
+
+    let most = width.min(slices);
+    if !cfg!(windows) {
+        return Pace::fixed(most);
+    }
+    let (name, usual) = match kind {
+        // One folder has one name index, which only one thread can add to at
+        // a time: a second still helps a copy, a third only waits.
+        BatchKind::FileWork => ("copy", folders.clamp(2, WINDOWS_COPY_WORKERS)),
+        BatchKind::Move => ("move", WINDOWS_CHANGE_WORKERS),
+        _ => ("delete", WINDOWS_CHANGE_WORKERS),
+    };
+    let most = most.min(std::thread::available_parallelism().map_or(usual, usize::from));
+    let place = |path: &helm_vfs::VPath| {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut place = std::collections::hash_map::DefaultHasher::new();
+        shared.provider.transfer_scope(path).hash(&mut place);
+        path.segments().first().hash(&mut place);
+        place.finish()
+    };
+    match items.first() {
+        Some(first) if folders > WINDOWS_COPY_WORKERS && most > usual => {
+            let to = place(first.target());
+            Pace::start((name, first.source().map_or(to, place), to), usual, most)
+        }
+        _ => Pace::fixed(usual.min(most)),
+    }
+}
+
+/// How many different folders the first items of `slices` go into.
+fn folders_of(items: &[PlanItem], slices: &[Vec<usize>]) -> usize {
+    slices
+        .iter()
+        .filter_map(|slice| items.get(*slice.first()?)?.target().segments().split_last())
+        .map(|(_, parent)| parent)
+        .collect::<HashSet<_>>()
+        .len()
+}
 
 /// Maximum leaf renames executed per slice inside [`move_batch_step`].
 /// Bounded to 64 to match the documented serial move recovery bound.
@@ -11873,20 +11926,14 @@ fn copy_batch_step(
     let failed_stop = Arc::new(AtomicBool::new(false));
     let fatal = Arc::new(Mutex::new(None));
 
-    let worker_count = {
-        #[cfg(windows)]
-        {
-            // One folder has one name index, which only one thread can add
-            // to at a time: a second still helps, a third only waits.
-            let ntfs_cap = distinct_parent_pairs.clamp(2, WINDOWS_CHANGE_WORKERS);
-            width.min(ntfs_cap).min(slices.len()).max(1)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = distinct_parent_pairs;
-            width.min(slices.len()).max(1)
-        }
-    };
+    let pace = Arc::new(change_pace(
+        shared,
+        BatchKind::FileWork,
+        &items,
+        slices.len(),
+        distinct_parent_pairs,
+        width,
+    ));
 
     let operation = {
         let shared = Arc::clone(shared);
@@ -11897,11 +11944,13 @@ fn copy_batch_step(
         let indices = Arc::clone(&indices);
         let items = Arc::clone(&items);
         let next_slice = Arc::clone(&next_slice);
+        let pace = Arc::clone(&pace);
         let halt = Arc::clone(&halt);
         let parks = Arc::clone(&parks);
         let failed_stop = Arc::clone(&failed_stop);
         let fatal = Arc::clone(&fatal);
         move || {
+            let worker = pace.join();
             let mut worker_streams = engine_unpack::ItemStreams::default();
             let fail = |err: OpsError| {
                 halt.store(true, Ordering::SeqCst);
@@ -11911,6 +11960,7 @@ fn copy_batch_step(
                 if halt.load(Ordering::SeqCst)
                     || control.state() != ControlState::Run
                     || control.is_rate_limited()
+                    || !pace.go_on(worker)
                 {
                     break;
                 }
@@ -12232,14 +12282,24 @@ fn copy_batch_step(
                     (shared.sink)(event);
                 }
                 shared.changed.notify_all();
+                pace.did(
+                    slice
+                        .iter()
+                        .filter_map(|&pos| items.get(pos))
+                        .map(|item| crate::pace::weight(item.bytes()))
+                        .sum(),
+                );
             }
         }
     };
 
-    if let Err(error) = workers.run(worker_count, operation) {
+    if let Err(error) = workers.run(pace.width, operation) {
         return BatchEnd::failed(OpsError::Vfs(VfsError::Other {
             message: format!("cannot run copy batch workers: {error}"),
         }));
+    }
+    if !halt.load(Ordering::SeqCst) {
+        pace.finish();
     }
 
     let fatal = lock(&fatal).take();
@@ -12312,18 +12372,16 @@ fn move_batch_step(
     let failed_stop = Arc::new(AtomicBool::new(false));
     let fatal = Arc::new(Mutex::new(None));
 
-    let worker_count = {
-        #[cfg(windows)]
-        {
-            // `LocalProvider::rename_batch` lets only one thread at a time
-            // rename in a folder, so these only overlap in different ones.
-            width.min(WINDOWS_CHANGE_WORKERS).min(slices.len()).max(1)
-        }
-        #[cfg(not(windows))]
-        {
-            width.min(slices.len()).max(1)
-        }
-    };
+    // `LocalProvider::rename_batch` lets only one thread at a time rename in a
+    // folder, so these only overlap in different ones.
+    let pace = Arc::new(change_pace(
+        shared,
+        BatchKind::Move,
+        &items,
+        slices.len(),
+        folders_of(&items, &slices),
+        width,
+    ));
 
     let operation = {
         let shared = Arc::clone(shared);
@@ -12333,18 +12391,23 @@ fn move_batch_step(
         let indices = Arc::clone(&indices);
         let items = Arc::clone(&items);
         let next_slice = Arc::clone(&next_slice);
+        let pace = Arc::clone(&pace);
         let halt = Arc::clone(&halt);
         let parks = Arc::clone(&parks);
         let failed_stop = Arc::clone(&failed_stop);
         let fatal = Arc::clone(&fatal);
         move || {
+            let worker = pace.join();
             let mut worker_streams = engine_unpack::ItemStreams::default();
             let fail = |err: OpsError| {
                 halt.store(true, Ordering::SeqCst);
                 lock(&fatal).get_or_insert(err);
             };
             loop {
-                if halt.load(Ordering::SeqCst) || control.state() != ControlState::Run {
+                if halt.load(Ordering::SeqCst)
+                    || control.state() != ControlState::Run
+                    || !pace.go_on(worker)
+                {
                     break;
                 }
                 let slice_idx = next_slice.fetch_add(1, Ordering::Relaxed);
@@ -12617,14 +12680,18 @@ fn move_batch_step(
                     (shared.sink)(event);
                 }
                 shared.changed.notify_all();
+                pace.did(slice.len() as u64 * crate::pace::weight(0));
             }
         }
     };
 
-    if let Err(error) = workers.run(worker_count, operation) {
+    if let Err(error) = workers.run(pace.width, operation) {
         return BatchEnd::failed(OpsError::Vfs(VfsError::Other {
             message: format!("cannot run move batch workers: {error}"),
         }));
+    }
+    if !halt.load(Ordering::SeqCst) {
+        pace.finish();
     }
 
     let fatal = lock(&fatal).take();
@@ -12723,16 +12790,20 @@ fn delete_batch_step(
     let failed_stop = Arc::new(AtomicBool::new(false));
     let fatal = Arc::new(Mutex::new(None));
 
-    let worker_count = {
-        #[cfg(windows)]
-        {
-            width.min(WINDOWS_CHANGE_WORKERS).min(slices.len()).max(1)
-        }
-        #[cfg(not(windows))]
-        {
-            width.min(slices.len()).max(1)
-        }
+    // Copies running beside them would blur what there is to learn.
+    let folders = if beside_copies {
+        1
+    } else {
+        folders_of(&items, &slices)
     };
+    let pace = Arc::new(change_pace(
+        shared,
+        BatchKind::RemoveFile,
+        &items,
+        slices.len(),
+        folders,
+        width,
+    ));
     let operation = {
         let shared = Arc::clone(shared);
         let cache = Arc::clone(cache);
@@ -12740,16 +12811,21 @@ fn delete_batch_step(
         let indices = Arc::clone(&indices);
         let items = Arc::clone(&items);
         let next_slice = Arc::clone(&next_slice);
+        let pace = Arc::clone(&pace);
         let halt = Arc::clone(&halt);
         let failed_stop = Arc::clone(&failed_stop);
         let fatal = Arc::clone(&fatal);
         move || {
+            let worker = pace.join();
             let fail = |err: OpsError| {
                 halt.store(true, Ordering::SeqCst);
                 lock(&fatal).get_or_insert(err);
             };
             loop {
-                if halt.load(Ordering::SeqCst) || control.state() != ControlState::Run {
+                if halt.load(Ordering::SeqCst)
+                    || control.state() != ControlState::Run
+                    || !pace.go_on(worker)
+                {
                     break;
                 }
                 let slice_idx = next_slice.fetch_add(1, Ordering::Relaxed);
@@ -12922,14 +12998,18 @@ fn delete_batch_step(
                     (shared.sink)(event);
                 }
                 shared.changed.notify_all();
+                pace.did(slice.len() as u64 * crate::pace::weight(0));
             }
         }
     };
 
-    if let Err(error) = workers.run(worker_count, operation) {
+    if let Err(error) = workers.run(pace.width, operation) {
         return BatchEnd::failed(OpsError::Vfs(VfsError::Other {
             message: format!("cannot run item workers: {error}"),
         }));
+    }
+    if !halt.load(Ordering::SeqCst) {
+        pace.finish();
     }
 
     let fatal = lock(&fatal).take();

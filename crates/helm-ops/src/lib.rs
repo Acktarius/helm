@@ -44,6 +44,7 @@ mod hashing;
 mod job;
 mod journal;
 mod native_path;
+mod pace;
 mod plan;
 mod publish_local;
 mod rate_limiter;
