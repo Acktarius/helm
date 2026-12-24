@@ -38,6 +38,8 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
   let settledSequence = 0;
   let publishedSequence = 0;
   let transitionInFlight = false;
+  /** A window refresh that gave way to a full projection; asked again once that settles. */
+  let missed: { window: WindowResult; repeat: () => void } | null = null;
   let pendingTransitionReconcile: (() => void) | null = null;
   let capacityRefreshRunning = false;
   const capacityWaiters: Array<{ revision: number; settle: () => void }> = [];
@@ -94,6 +96,16 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       startCapacityRefresh();
     });
   };
+  /** Marks a full projection as over, however it ended, and repeats what gave way to it. */
+  const settle = (seq: number) => {
+    if (!alive || seq !== sequence) return;
+    settledSequence = seq;
+    const gaveWay = missed;
+    missed = null;
+    const shown = options.window?.();
+    if (!gaveWay || (shown?.source_id === gaveWay.window.source_id && (shown?.generation ?? 0) >= gaveWay.window.generation)) return;
+    gaveWay.repeat();
+  };
   const fail = (seq: number, tab: number, error: unknown) => {
     if (current(seq, tab)) {
       settledSequence = seq;
@@ -124,7 +136,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
   };
 
   return {
-    dispose(): void { alive = false; sequence += 1; windowSequence += 1; pendingTransitionReconcile = null; settleCapacityThrough(capacitySequence); },
+    dispose(): void { alive = false; sequence += 1; windowSequence += 1; pendingTransitionReconcile = null; missed = null; settleCapacityThrough(capacitySequence); },
     /** True when the latest sequenced full projection has already settled. */
     isSettled(): boolean { return settledSequence === sequence; },
     /**
@@ -147,7 +159,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
         const projection = await fetchPanelProjection(options.queryCore, tab, request);
         options.recordRoundtrip?.(now() - started);
         publish(seq, tab, request, projection);
-      } catch (error) { fail(seq, tab, error); }
+      } catch (error) { fail(seq, tab, error); } finally { settle(seq); }
     },
 
     /** Chrome-changing refresh (navigation, sorting). */
@@ -160,7 +172,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
         const projection = await fetchPanelProjection(options.queryCore, tab, request);
         options.recordRoundtrip?.(now() - started);
         publish(seq, tab, request, projection);
-      } catch (error) { fail(seq, tab, error); }
+      } catch (error) { fail(seq, tab, error); } finally { settle(seq); }
     },
 
     /** Scroll/total-stream refresh: exactly one ListWindow query. */
@@ -205,8 +217,13 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
           if (!matchingPanelSource(chrome, result.window)) {
             // A full chrome+window projection is already in flight (for example
             // from chromeIdentity changing in the same Workspace update): let
-            // it land instead of racing a second PaneChrome + ListWindow.
-            if (settledSequence !== sequence) return;
+            // it land instead of racing a second PaneChrome + ListWindow. It
+            // may have read an older state than this answer: `settle` checks.
+            if (settledSequence !== sequence) {
+              const again = options.resolveFullWindow ? { offset: 0, len: 0 } : request;
+              missed = { window: result.window, repeat: () => void this.fetchWindow(again) };
+              return;
+            }
             const fullSequence = ++sequence;
             const transitionRequest =
               result.window.initial_read_count != null
@@ -215,13 +232,12 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
             transitionInFlight = true;
             try {
               const projection = await fetchPanelProjection(options.queryCore, tab, transitionRequest);
-              if (seq === windowSequence && tab === options.tab()) {
-                // A source transition owns chrome and rows together. Ordinary
-                // same-source streaming still uses the single-window path.
-                publish(fullSequence, tab, transitionRequest, projection);
-              }
+              // A source transition owns chrome and rows together. Ordinary
+              // same-source streaming still uses the single-window path.
+              publish(fullSequence, tab, transitionRequest, projection);
             } finally {
               transitionInFlight = false;
+              settle(fullSequence);
               const reconcile = pendingTransitionReconcile;
               pendingTransitionReconcile = null;
               reconcile?.();
@@ -244,7 +260,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
             if (publish(seq, tab, request, projection)) options.onAddressedPublished?.();
           },
         }, key);
-      } catch (error) { fail(seq, tab, error); }
+      } catch (error) { fail(seq, tab, error); } finally { settle(seq); }
     },
 
     async chooseLayout(mode: PaneViewMode | "fold", request: WindowRequest, args?: Record<string, string | boolean>): Promise<void> {
@@ -258,7 +274,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
           publish: projection => publish(seq, tab, request, projection),
         });
         if (outcome === "published") options.onAddressedPublished?.();
-      } catch (error) { fail(seq, tab, error); }
+      } catch (error) { fail(seq, tab, error); } finally { settle(seq); }
     },
 
     async filter(pattern: string, request: WindowRequest): Promise<AddressedOutcome | "failed"> {
@@ -280,7 +296,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       } catch (error) {
         fail(seq, tab, error);
         return "failed";
-      }
+      } finally { settle(seq); }
     },
 
     async navigate(target: string, request: WindowRequest): Promise<void> {
@@ -293,7 +309,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
           publish: (projection) => publish(seq, tab, request, projection),
         }, target);
         if (outcome === "published") options.onAddressedPublished?.();
-      } catch (error) { fail(seq, tab, error); }
+      } catch (error) { fail(seq, tab, error); } finally { settle(seq); }
     },
 
     async refresh(request: WindowRequest): Promise<AddressedOutcome | "failed"> {
@@ -310,7 +326,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       } catch (error) {
         fail(seq, tab, error);
         return "failed";
-      }
+      } finally { settle(seq); }
     },
 
     async historyBack(request: WindowRequest): Promise<AddressedOutcome | "failed"> {
@@ -327,7 +343,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       } catch (error) {
         fail(seq, tab, error);
         return "failed";
-      }
+      } finally { settle(seq); }
     },
 
     /** Stop the pane's active tab's in-flight enumeration, then publish whatever it lands on (Cancelled). */
@@ -345,7 +361,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
       } catch (error) {
         fail(seq, tab, error);
         return "failed";
-      }
+      } finally { settle(seq); }
     },
 
     /**
@@ -379,7 +395,7 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
         // hand the sequence back to it.
         if (sequence === seq) sequence = seq - 1;
         throw error;
-      }
+      } finally { settle(seq); }
     },
 
     /** Optional cached-capacity refresh: merge chrome without touching listing state. */

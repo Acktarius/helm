@@ -164,7 +164,7 @@ it.each(["Enter", "2"])("6.2 quick-menu %s hands the original failed offer to th
     sections: [{ kind: "ungrouped", rows: [{ ...favorite, source: "favorites", quick_key: 2 }] }], quick_keys: [{ slot: 2, id: favorite.id, name: favorite.name }],
   } } : original(q));
   const send = boundary.send.getMockImplementation()!;
-  boundary.send.mockImplementation((c: any) => c.Execute.id === "hotlist.go" ? { FolderOpen: lookup } : send(c));
+  boundary.send.mockImplementation(async (c: any) => c.Execute.id === "hotlist.go" ? { FolderOpen: lookup } : send(c));
   const host = document.body.appendChild(document.createElement("div")), origin = document.body.appendChild(document.createElement("button"));
   const adopted = vi.fn(), opened = vi.fn(), dismissed = vi.fn();
   dispose = render(() => createComponent(FavoritesQuickMenu, { capture: Promise.resolve(context), origin, anchor: () => origin.getBoundingClientRect(), initialFocus: "first", onDismiss: dismissed, onMore() {}, onOpened: opened, onRelocation: adopted } as any), host);

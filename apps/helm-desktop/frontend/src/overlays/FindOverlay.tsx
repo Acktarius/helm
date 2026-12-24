@@ -1049,7 +1049,7 @@ export function FindOverlay(props: FindOverlayProps) {
 
   function onFormSubmit(event: Event) {
     event.preventDefault();
-    if (composing) return;
+    if (composing || busy()) return;
     void startSearch();
   }
 

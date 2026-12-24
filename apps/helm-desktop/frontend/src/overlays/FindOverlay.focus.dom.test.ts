@@ -28,11 +28,13 @@ it("keeps focus inside Find after a search starts with focus dropped to the body
 
 it("keeps criteria fields enabled and avoids forced style/scroll reads when starting on wide layout", async () => {
   let releaseStart!: () => void;
+  let starts = 0;
   const backend = findBackend({ hits: [{ path: "/search/a.txt" }] });
   const controller = createFindController({
     query: (q) => backend.query(q),
     dispatch: async (cmd) => {
       if (typeof cmd === "object" && "Execute" in cmd && cmd.Execute.id === "find.start") {
+        starts += 1;
         await new Promise<void>((resolve) => { releaseStart = resolve; });
       }
       return backend.dispatch(cmd);
@@ -67,6 +69,10 @@ it("keeps criteria fields enabled and avoids forced style/scroll reads when star
     expect(byTestId<HTMLButtonElement>("find-start").disabled).toBe(true);
     expect(byTestId<HTMLInputElement>("find-name-input").disabled).toBe(false);
     expect(byTestId<HTMLInputElement>("find-content-input").disabled).toBe(false);
+    // Enter in a field that stayed enabled must not start a second search.
+    byTestId("find-name-input").closest("form")!.requestSubmit();
+    await settle();
+    expect(starts).toBe(1);
     releaseStart();
     await settle();
     expect(byTestId<HTMLButtonElement>("find-start").disabled).toBe(false);

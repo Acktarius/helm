@@ -51,7 +51,7 @@ it("6.2 a delayed older binding result cannot present its retired offer after a 
   const oldLookup = deferred<any>(); let dispatches = 0;
   boundary.query.mockImplementation((q: any) => q.ResolveChord ? { ChordResolution: { Command: { id: "hotlist.go", args: { id: "saved", context } } } }
     : q.FolderOpen ? oldLookup.promise : Promise.reject(new Error("Unexpected query")));
-  boundary.send.mockImplementation(() => ({ FolderOpen: ++dispatches === 1 ? { intent: result.intent, status: "pending" } : { ...result, intent: "newer-intent" } }));
+  boundary.send.mockImplementation(async () => ({ FolderOpen: ++dispatches === 1 ? { intent: result.intent, status: "pending" } : { ...result, intent: "newer-intent" } }));
   const resolver = new ChordResolver(), old = resolver.feed(key); await settle();
   await new Promise(resolve => setTimeout(resolve, 35));
   expect(await resolver.feed(key)).toMatchObject({ kind: "needsRelocation", handoff: { result: { intent: "newer-intent" } } });

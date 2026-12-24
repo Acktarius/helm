@@ -160,7 +160,7 @@ export function auditFilePanelSortWiring(panelSource: string, unitSource: string
       && identifierArgument(failureCall, 0, "seq")
       && identifierArgument(failureCall, 1, "tab")
       && identifierArgument(failureCall, 2, "error")
-      && tryStatement?.finallyBlock == null;
+      && tryStatement?.finallyBlock?.getText(unit).replace(/\s/g, "") === "{settle(seq);}";
 
     if (statements.length !== 3 || !validSeq || !validTab || !validCatch
       || !gatewayCall || !ts.isIdentifier(gatewayCall.expression)

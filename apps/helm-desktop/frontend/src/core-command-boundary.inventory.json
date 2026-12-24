@@ -2017,14 +2017,14 @@
       "file": "panel/filePanelSortOrchestrator.ts",
       "imported": "addressed",
       "local": "options.commandGateway.addressed",
-      "line": 254,
+      "line": 270,
       "column": 31
     },
     {
       "file": "panel/filePanelSortOrchestrator.ts",
       "imported": "addressed",
       "local": "options.commandGateway.addressed",
-      "line": 269,
+      "line": 285,
       "column": 22
     },
     {
