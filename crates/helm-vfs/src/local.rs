@@ -730,18 +730,6 @@ fn windows_plain_directory(mode: u32) -> bool {
     mode & FILE_ATTRIBUTE_DIRECTORY != 0 && mode & FILE_ATTRIBUTE_REPARSE_POINT == 0
 }
 
-/// Create `path` exclusively with its exact size reserved. Both callers verify
-/// the new handle's path and volume before writing any data.
-#[cfg(windows)]
-fn create_locked_sibling(path: &Path, size: u64) -> Option<helm_platform::locked_file::Unfinished> {
-    // A worker can outlive its job. Do not retain a handle that pins
-    // this folder against a rename after the file has been published.
-    helm_platform::locked_file::Folder::open(path.parent()?)
-        .ok()?
-        .create_unfinished(path.file_name()?, size)
-        .ok()
-}
-
 impl BoundRoot {
     pub(crate) fn open(root: &Path) -> Result<Self> {
         #[cfg(target_os = "linux")]
@@ -2933,8 +2921,9 @@ impl LocalProvider {
         dest: &Self,
         to: &VPath,
         proof: &MutationProof,
+        folders: &helm_platform::file_batch::FolderBatch,
     ) -> Option<Result<GuardedRelocationOutcome>> {
-        use helm_platform::{file_attrs::FileFacts, locked_file};
+        use helm_platform::locked_file;
         use std::io::{Read as _, Write as _};
 
         let source_root = self.bind_root().ok().filter(|root| root.ntfs)?;
@@ -2948,35 +2937,37 @@ impl LocalProvider {
         {
             return None;
         }
-        let mut file = locked_file::open_for_delete(&source).ok()?;
-        let meta = file.metadata().ok()?;
-        if !meta.is_file()
-            || meta.permissions().readonly()
-            || meta.len() > 256 * 1024
-            || !locked_file::is_plain(&file, &meta)
-            || !source_root.opened_here(&file, &source)
+        if !windows_plain_directory(source_root.accepted_directory.mode)
+            || !windows_plain_directory(target_root.accepted_directory.mode)
         {
             return None;
         }
+        let mut file =
+            folders.open_for_delete(&source, Some(source_root.accepted_directory.device))?;
+        let meta = locked_file::Source::of(&file).ok()?;
+        if meta.is_dir || !meta.is_plain || meta.len > 256 * 1024 {
+            return None;
+        }
         let mut read_proof = crate::local_undo::ReadProof::start(&file)?;
-        let mut bytes = vec![0; meta.len() as usize];
+        if !read_proof.can_restore(source_root.accepted_directory.device, meta.len) {
+            return None;
+        }
+        let mut bytes = vec![0; meta.len as usize];
         file.read_exact(&mut bytes).ok()?;
         read_proof.update(&bytes);
-        if read_proof.finish(&file, meta.len())? != *proof {
+        if read_proof.finish(&file, meta.len)? != *proof {
             return Some(Ok(GuardedRelocationOutcome::Stale));
         }
         // The Windows namespace lock covers both roots.
         let _guard = self.lock_mutations_shared().ok()?;
         source_root.revalidate().ok()?;
         target_root.revalidate().ok()?;
-        let mut copy = create_locked_sibling(&target, meta.len())?;
-        if !target_root.opened_here(&copy, &target) {
-            // A long or differently spelled path also fails the quick
-            // check. Drop the unfinished file and let normal validation decide.
-            return None;
-        }
+        // A path that the quick parent check cannot prove takes normal
+        // validation, including alternate spellings and long paths.
+        let mut copy =
+            folders.create_unfinished(&target, target_root.accepted_directory.device, meta.len)?;
         copy.write_all(&bytes).ok()?;
-        locked_file::finish(&copy, FileFacts::of(&meta)).ok()?;
+        locked_file::finish(&copy, meta.facts).ok()?;
         Some(
             locked_file::delete_open(file)
                 .map(|()| GuardedRelocationOutcome::Relocated)
@@ -2998,13 +2989,19 @@ impl LocalProvider {
         path: &VPath,
         mode: DeleteMode,
         proof: &MutationProof,
+        folders: Option<&helm_platform::file_batch::FolderBatch>,
     ) -> Option<()> {
         let bound_root = self.bind_root().ok().filter(|root| root.ntfs)?;
         if mode == DeleteMode::Recursive || path.segments().is_empty() {
             return None;
         }
         let real = bound_root.resolve(path).ok()?;
-        let entry = helm_platform::locked_file::open_for_delete(&real).ok()?;
+        let entry = match folders {
+            Some(batch) => {
+                batch.open_for_delete(&real, Some(bound_root.accepted_directory.device))?
+            }
+            None => helm_platform::locked_file::open_for_delete(&real).ok()?,
+        };
         // The proof already reads the volume and kind from this locked
         // handle. Check its volume-relative name too, to reject junctions.
         if !windows_plain_directory(bound_root.accepted_directory.mode)
@@ -3015,7 +3012,7 @@ impl LocalProvider {
                 bound_root.accepted_directory.device,
                 mode == DeleteMode::EmptyDirectory,
             )? != *proof
-            || !helm_platform::fs_no_follow::opened_in_place(&entry, &real)
+            || (folders.is_none() && !helm_platform::fs_no_follow::opened_in_place(&entry, &real))
         {
             return None;
         }
@@ -3849,11 +3846,12 @@ impl VfsProvider for LocalProvider {
     }
 
     #[cfg(windows)]
-    fn try_publish_member(
+    fn try_publish_member_in(
         &self,
         path: &VPath,
         bytes: &[u8],
         interrupted: &dyn Fn() -> bool,
+        folders: &helm_platform::file_batch::FolderBatch,
     ) -> Option<Result<crate::provider::WritePublication>> {
         use helm_platform::locked_file;
         use std::io::Write as _;
@@ -3870,12 +3868,11 @@ impl VfsProvider for LocalProvider {
         }
         // A failed exclusive create (including a late occupant) leaves
         // conflict handling and error typing to the ordinary write path.
-        let mut file = create_locked_sibling(&dest, bytes.len() as u64)?;
-        // The open handle pins the path. Check the drive as well as the
-        // volume-relative name before writing a single byte through it.
-        if !root.opened_here(&file, &dest) {
+        if !windows_plain_directory(root.accepted_directory.mode) {
             return None;
         }
+        let mut file =
+            folders.create_unfinished(&dest, root.accepted_directory.device, bytes.len() as u64)?;
         Some((|| {
             file.write_all(bytes)
                 .map_err(|error| map_io_error(&error, path))?;
@@ -4055,6 +4052,47 @@ impl VfsProvider for LocalProvider {
         )
     }
 
+    #[cfg(windows)]
+    fn matches_in_batch(
+        &self,
+        path: &VPath,
+        proof: &MutationProof,
+        folders: &helm_platform::file_batch::FolderBatch,
+    ) -> Result<bool> {
+        if let Ok(root) = self.bind_root() {
+            if root.ntfs
+                && windows_plain_directory(root.accepted_directory.mode)
+                && !path.segments().is_empty()
+            {
+                let real = root.resolve(path)?;
+                let device = root.accepted_directory.device;
+                if let Some(entry) = folders.open_for_delete(&real, Some(device)) {
+                    if crate::local_undo::matches_open_file(&entry, proof, device) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        self.mutation_proof_matches(path, proof)
+    }
+
+    #[cfg(windows)]
+    fn remove_created_in_batch(
+        &self,
+        path: &VPath,
+        proof: &MutationProof,
+        tag: &UndoBackupTag,
+        folders: &helm_platform::file_batch::FolderBatch,
+    ) -> Result<GuardedDeleteOutcome> {
+        if self
+            .delete_locked_if_proof_matches(path, DeleteMode::Single, proof, Some(folders))
+            .is_some()
+        {
+            return Ok(GuardedDeleteOutcome::Deleted);
+        }
+        self.delete_if_proof_matches(path, DeleteMode::Single, proof, tag)
+    }
+
     fn delete_if_proof_matches(
         &self,
         path: &VPath,
@@ -4064,7 +4102,7 @@ impl VfsProvider for LocalProvider {
     ) -> Result<GuardedDeleteOutcome> {
         #[cfg(windows)]
         if self
-            .delete_locked_if_proof_matches(path, mode, proof)
+            .delete_locked_if_proof_matches(path, mode, proof, None)
             .is_some()
         {
             return Ok(GuardedDeleteOutcome::Deleted);

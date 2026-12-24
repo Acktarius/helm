@@ -430,6 +430,14 @@ impl ReadProof {
         })
     }
 
+    #[cfg(windows)]
+    pub(crate) fn can_restore(&self, volume: u64, length: u64) -> bool {
+        const READ_ONLY_DIRECTORY_OR_REPARSE: u32 = 0x1 | 0x10 | 0x400;
+        self.before.device == volume
+            && self.before.length == length
+            && self.before.mode & READ_ONLY_DIRECTORY_OR_REPARSE == 0
+    }
+
     pub(crate) fn update(&mut self, bytes: &[u8]) {
         self.hash.update(bytes);
     }
@@ -900,13 +908,21 @@ mod in_place_tests {
 /// link on the way. Each look at a path costs time on Windows, so this opens it
 /// once and asks the open file everything. `false` only means: look properly.
 #[cfg(windows)]
+pub(crate) fn matches_open_file(file: &fs::File, proof: &MutationProof, volume: u64) -> bool {
+    const DIRECTORY_OR_REPARSE_POINT: u32 = 0x10 | 0x400;
+    ReadProof::start(file)
+        .filter(|read| {
+            read.before.device == volume && read.before.mode & DIRECTORY_OR_REPARSE_POINT == 0
+        })
+        .and_then(|read| read_file_proof(file, read))
+        .is_some_and(|current| current == *proof)
+}
+
+#[cfg(windows)]
 pub(crate) fn file_proof_matches_in_place(real: &Path, proof: &MutationProof, volume: u64) -> bool {
     proof.scheme() == PROOF_SCHEME
         && helm_platform::fs_no_follow::open_regular_file(real).is_ok_and(|file| {
-            ReadProof::start(&file)
-                .filter(|read| read.before.device == volume)
-                .and_then(|read| read_file_proof(&file, read))
-                .is_some_and(|current| current == *proof)
+            matches_open_file(&file, proof, volume)
                 && helm_platform::fs_no_follow::opened_in_place(&file, real)
         })
 }
