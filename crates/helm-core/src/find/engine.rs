@@ -983,6 +983,37 @@ impl FindSession {
             Vec::new(),
             Arc::new(SystemGit),
             None,
+            #[cfg(test)]
+            LocalFastTestConfig::default(),
+        )
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    fn start_with_local_fast_test(
+        provider: Arc<dyn VfsProvider + Send + Sync>,
+        query: FindQuery,
+        options: FindOptions,
+        clock: Arc<dyn Clock>,
+        policy: ListingDeadlinePolicy,
+        local_fast_test: LocalFastTestConfig,
+    ) -> Result<Self> {
+        if query.filters.skip_git_ignored {
+            require_git(true, &SystemGit)?;
+        }
+        Self::start_search(
+            provider,
+            query,
+            options,
+            SearchTimer {
+                started: clock.now(),
+                clock,
+            },
+            policy,
+            Vec::new(),
+            Arc::new(SystemGit),
+            None,
+            local_fast_test,
         )
     }
 
@@ -1006,6 +1037,8 @@ impl FindSession {
             roots,
             git,
             on_update,
+            #[cfg(test)]
+            LocalFastTestConfig::default(),
         )
     }
 
@@ -1019,6 +1052,7 @@ impl FindSession {
         roots: Vec<RootChoice>,
         git: Arc<dyn GitIgnoreBackend>,
         on_update: Option<FindEventNotifier>,
+        #[cfg(test)] local_fast_test: LocalFastTestConfig,
     ) -> Result<Self> {
         // Compile the name matcher BEFORE spawning: an invalid regex pattern
         // fails `start` instead of running a walk that can never match.
@@ -1168,6 +1202,8 @@ impl FindSession {
             max_workers: options.workers.max(1),
             policy,
             started,
+            #[cfg(test)]
+            local_fast_test,
         });
         // One thread up front; the walk starts more as work queues up.
         thread::spawn(move || walk_worker(&context));
@@ -1595,6 +1631,36 @@ impl FindSession {
         self.is_complete()
     }
 
+    /// Block until every worker thread has exited or `timeout` elapses.
+    #[cfg(test)]
+    fn wait_workers_stopped(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut walk = lock_or_recover(&self.shared.walk);
+        while walk.workers > 0 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let (guard, result) = self
+                .shared
+                .work
+                .wait_timeout(walk, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            walk = guard;
+            if result.timed_out() {
+                break;
+            }
+        }
+        walk.workers == 0
+    }
+
+    /// Number of unpublished `(dirs, scans, outcomes)` retained in `Walk`.
+    #[cfg(test)]
+    fn unpublished_work_counts(&self) -> (usize, usize, usize) {
+        let walk = lock_or_recover(&self.shared.walk);
+        (walk.dirs.len(), walk.scans.len(), walk.outcomes.len())
+    }
+
     pub fn enumeration_phase(&self) -> EnumerationPhase {
         self.shared.phase()
     }
@@ -1917,11 +1983,24 @@ impl Walk {
         published
     }
 
+    /// Drop all unpublished work (queued directories, pending scans,
+    /// unpublished outcomes, and remaining roots) so open directory handles
+    /// are released immediately when a walk settles early while keeping
+    /// already-published hits intact.
+    fn clear_unpublished(&mut self) {
+        self.dirs.clear();
+        self.scans.clear();
+        self.outcomes.clear();
+        self.pending_roots.clear();
+        self.indexed_hits = None;
+    }
+
     fn finish(&mut self, shared: &Shared, how: Settle) {
         if self.finished {
             return;
         }
         self.finished = true;
+        self.clear_unpublished();
         match how {
             Settle::Complete => {
                 let from_index = lock_or_recover(&shared.roots).iter().any(|root| {
@@ -1987,6 +2066,25 @@ struct WalkContext {
     max_workers: usize,
     policy: ListingDeadlinePolicy,
     started: Instant,
+    #[cfg(test)]
+    local_fast_test: LocalFastTestConfig,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct LocalFastTestConfig {
+    /// Force the `VfsProvider::list` + `VfsProvider::read` slow path even on
+    /// direct local subtrees (for fast-vs-slow parity tests).
+    disable_local_fast_path: bool,
+    /// Inject a mid-stream `io::Error` after this many `BatchEnd` events in a
+    /// native directory visit.
+    fail_after_batch: Option<usize>,
+    /// Observe `shared.scanned` at every `BatchEnd` before child workers wake.
+    on_batch_end: Option<Arc<dyn Fn(u64) + Send + Sync>>,
+    /// Count how many directories were listed through `try_list_dir_local`.
+    fast_dirs_visited: Option<Arc<AtomicU64>>,
+    /// Count how many files were opened through the native fast file path.
+    fast_files_opened: Option<Arc<AtomicU64>>,
 }
 
 impl WalkContext {
@@ -1998,11 +2096,28 @@ impl WalkContext {
     }
 }
 
+struct WorkerExitGuard<'a> {
+    shared: &'a Shared,
+}
+
+impl Drop for WorkerExitGuard<'_> {
+    fn drop(&mut self) {
+        let mut walk = lock_or_recover(&self.shared.walk);
+        walk.workers = walk.workers.saturating_sub(1);
+        let notify = walk.workers == 0;
+        drop(walk);
+        if notify {
+            self.shared.work.notify_all();
+        }
+    }
+}
+
 /// One walk thread: claim the earliest task, run it without the lock, file
 /// the result and publish whatever became publishable, until the walk
 /// settles.
 fn walk_worker(context: &Arc<WalkContext>) {
     let shared = &context.shared;
+    let _worker_guard = WorkerExitGuard { shared };
     let mut matchers = context.matchers.clone();
     let mut read_buf = Vec::new();
     loop {
@@ -2040,7 +2155,9 @@ fn walk_worker(context: &Arc<WalkContext>) {
                     )
                 {
                     walk.finished = true;
+                    walk.clear_unpublished();
                     drop(walk);
+                    drop(task);
                     shared.work.notify_all();
                     return;
                 }
@@ -2082,20 +2199,26 @@ fn walk_worker(context: &Arc<WalkContext>) {
         }
 
         match task {
-            Task::List(list) => {
+            Task::List(mut list) => {
                 let index_result = context
                     .index_root(&list)
                     .map(|plan| index::search(context, &mut matchers, &list, plan));
                 let listed = if shared.cancelled() || index_result == Some(index::Next::Done) {
+                    list.parent_handle = None;
                     Ok((DirOutcome::default(), Vec::new()))
                 } else if list.depth == 0 && helm_platform::ntfs_mft::is_opted_in() {
                     match try_ntfs_mft_find(context, &mut matchers, &list) {
-                        Some(outcome) => Ok((outcome, Vec::new())),
-                        None => list_dir(context, &mut matchers, &list, spare),
+                        Some(outcome) => {
+                            list.parent_handle = None;
+                            Ok((outcome, Vec::new()))
+                        }
+                        None => list_dir(context, &mut matchers, &mut list, spare),
                     }
                 } else {
-                    list_dir(context, &mut matchers, &list, spare)
+                    list_dir(context, &mut matchers, &mut list, spare)
                 };
+                // Ensure the parent folder handle is never held past listing.
+                list.parent_handle = None;
                 let mut walk = lock_or_recover(&shared.walk);
                 if index_result.is_some() {
                     walk.last_progress = (
@@ -2104,6 +2227,15 @@ fn walk_worker(context: &Arc<WalkContext>) {
                     );
                 }
                 if walk.finished {
+                    drop(walk);
+                    drop(listed);
+                    return;
+                }
+                if shared.cancelled() {
+                    walk.finish(shared, Settle::Stopped);
+                    drop(walk);
+                    drop(listed);
+                    shared.work.notify_all();
                     return;
                 }
                 if let Some(work) = &shared.content_work {
@@ -2189,11 +2321,17 @@ fn walk_worker(context: &Arc<WalkContext>) {
                     if shared.cancelled() {
                         break;
                     }
-                    let verdict = scan_file(context, &item.target, &mut read_buf);
-                    results.push((item.seq, item.slot, item.target.path, verdict));
+                    let (path, verdict) = scan_file(context, item.target, &mut read_buf);
+                    results.push((item.seq, item.slot, path, verdict));
                 }
                 let mut walk = lock_or_recover(&shared.walk);
                 if walk.finished {
+                    return;
+                }
+                if shared.cancelled() {
+                    walk.finish(shared, Settle::Stopped);
+                    drop(walk);
+                    shared.work.notify_all();
                     return;
                 }
                 let mut processed = 0u64;
@@ -2479,10 +2617,15 @@ fn try_ntfs_mft_find(
 fn list_dir(
     context: &Arc<WalkContext>,
     matchers: &mut Matchers,
-    task: &DirTask,
+    task: &mut DirTask,
     spare: usize,
 ) -> Result<(DirOutcome, Vec<PendingScan>)> {
-    if context.root_direct_local.get(task.root).copied() == Some(true)
+    #[cfg(test)]
+    let fast_allowed = !context.local_fast_test.disable_local_fast_path;
+    #[cfg(not(test))]
+    let fast_allowed = true;
+    if fast_allowed
+        && context.root_direct_local.get(task.root).copied() == Some(true)
         && context.git_ignore.is_none()
         && !context.filters.search_archives
         && context.filters.name_target == helm_api::FindNameTarget::Name
@@ -2491,6 +2634,7 @@ fn list_dir(
             return res;
         }
     }
+    task.parent_handle = None;
     let shared = &context.shared;
     let opts = ListOptions {
         max_workers: Some(spare),
@@ -2686,6 +2830,74 @@ fn list_dir(
     Ok((outcome, scans))
 }
 
+fn flush_local_visit_counts(
+    shared: &Shared,
+    local_scanned: &mut u64,
+    local_excluded_folders: &mut u64,
+    local_excluded_files: &mut u64,
+) {
+    if *local_scanned > 0 {
+        shared.scanned.fetch_add(*local_scanned, Ordering::SeqCst);
+        *local_scanned = 0;
+    }
+    if *local_excluded_folders > 0 {
+        shared
+            .excluded_folders
+            .fetch_add(*local_excluded_folders, Ordering::SeqCst);
+        *local_excluded_folders = 0;
+    }
+    if *local_excluded_files > 0 {
+        shared
+            .excluded_files
+            .fetch_add(*local_excluded_files, Ordering::SeqCst);
+        *local_excluded_files = 0;
+    }
+}
+
+#[cfg_attr(not(test), allow(unused_mut, unused_variables))]
+fn visit_local_dir_for_find(
+    context: &WalkContext,
+    depth: u32,
+    handle: &helm_platform::find_fast::LocalDirHandle,
+    mut on_event: impl FnMut(helm_platform::find_fast::DirVisitEvent<'_>),
+) -> io::Result<helm_platform::find_fast::VisitOutcome> {
+    #[cfg(test)]
+    if depth == 0 {
+        if let Some(fail_after) = context.local_fast_test.fail_after_batch {
+            let mut batches = 0usize;
+            let mut injected_failure = false;
+            let cancel_wrapper = AtomicBool::new(false);
+            let res = helm_platform::find_fast::visit_local_dir_handle(
+                handle,
+                &cancel_wrapper,
+                |event| {
+                    if context.shared.cancel.load(Ordering::Relaxed) {
+                        cancel_wrapper.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    let is_batch_end =
+                        matches!(event, helm_platform::find_fast::DirVisitEvent::BatchEnd);
+                    on_event(event);
+                    if is_batch_end {
+                        batches += 1;
+                        if batches >= fail_after {
+                            injected_failure = true;
+                            cancel_wrapper.store(true, Ordering::Relaxed);
+                        }
+                    }
+                },
+            );
+            if injected_failure {
+                return Err(io::Error::other(
+                    "injected mid-stream directory query failure",
+                ));
+            }
+            return res;
+        }
+    }
+    helm_platform::find_fast::visit_local_dir_handle(handle, &context.shared.cancel, on_event)
+}
+
 /// Zero-allocation Windows direct-local directory scan via native relative
 /// `NtOpenFile` + `NtQueryDirectoryFile`. Skips `Arc<OsStr>`, `VfsName`,
 /// `DirEntry`, and `VPath` allocations for every non-matching file, and
@@ -2694,11 +2906,9 @@ fn list_dir(
 fn try_list_dir_local(
     context: &Arc<WalkContext>,
     matchers: &mut Matchers,
-    task: &DirTask,
+    task: &mut DirTask,
 ) -> Option<Result<(DirOutcome, Vec<PendingScan>)>> {
-    use helm_platform::find_fast::{
-        visit_local_dir_handle, DirVisitEvent, LocalDirHandle, VisitOutcome,
-    };
+    use helm_platform::find_fast::{DirVisitEvent, LocalDirHandle, VisitOutcome};
 
     const HELM_DOT_PREFIX: [u16; 6] = [
         b'.' as u16,
@@ -2713,19 +2923,25 @@ fn try_list_dir_local(
         Some(path) => path.clone(),
         None => context.provider.to_os_path(&task.dir).ok()?,
     };
-    let dir_handle = match (&task.parent_handle, &task.rel_wide) {
+    let parent_handle = task.parent_handle.take();
+    let rel_wide = task.rel_wide.take();
+    let dir_handle = match (parent_handle.as_ref(), rel_wide.as_deref()) {
         (Some(parent), Some(rel)) => parent.open_subdir(rel).ok()?,
         _ => LocalDirHandle::open(&os_dir, task.depth > 0).ok()??,
     };
+    // Release the parent directory handle as soon as this directory is open.
+    drop(parent_handle);
+    drop(rel_wide);
+
+    #[cfg(test)]
+    if let Some(counter) = &context.local_fast_test.fast_dirs_visited {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }
 
     let shared = &context.shared;
     let filters = &context.filters;
     let has_exclusions = !filters.exclude_folders.is_empty() || !filters.exclude_files.is_empty();
     let has_content = context.content_matcher.is_some();
-    let content_min_len = context
-        .content_matcher
-        .as_ref()
-        .map_or(0, |m| m.min_match_len());
     let has_size_filter = filters.size_min.is_some() || filters.size_max.is_some();
     let has_date_filter = filters.modified_after.is_some() || filters.modified_before.is_some();
     let can_descend_level = filters.max_depth.is_none_or(|cap| task.depth < cap);
@@ -2735,67 +2951,41 @@ fn try_list_dir_local(
     let mut local_scanned = 0u64;
     let mut local_excluded_folders = 0u64;
     let mut local_excluded_files = 0u64;
-    let mut streamed_any = false;
+    let mut seen_batch = false;
 
-    let visit_result = visit_local_dir_handle(&dir_handle, &shared.cancel, |event| match event {
-        DirVisitEvent::Record(rec) => {
-            // Match LocalProvider::list by filtering Helm-owned staging/undo
-            // internal artifacts before counting or matching.
-            if rec.name_wide.first() == Some(&(b'.' as u16))
-                && rec.name_wide.starts_with(&HELM_DOT_PREFIX)
-            {
-                let name_arc = rec.to_arc_os_str();
-                if helm_vfs::is_hidden_local_internal_entry(&os_dir, &name_arc) {
-                    return;
+    let visit_result =
+        visit_local_dir_for_find(context, task.depth, &dir_handle, |event| match event {
+            DirVisitEvent::Record(rec) => {
+                // Match LocalProvider::list by filtering Helm-owned staging/undo
+                // internal artifacts before counting or matching.
+                if rec.name_wide.first() == Some(&(b'.' as u16))
+                    && rec.name_wide.starts_with(&HELM_DOT_PREFIX)
+                {
+                    let name_arc = rec.to_arc_os_str();
+                    if helm_vfs::is_hidden_local_internal_entry(&os_dir, &name_arc) {
+                        return;
+                    }
                 }
-            }
 
-            local_scanned += 1;
+                local_scanned += 1;
 
-            // Classify symlink target only for reparse points (never for normal files/dirs).
-            let (file_type, is_folder_entry) = if rec.is_reparse_surrogate {
-                let name_arc = rec.to_arc_os_str();
-                let target = match std::fs::metadata(os_dir.join(&*name_arc)) {
-                    Ok(meta) if meta.is_dir() => Some(TargetKind::Dir),
-                    Ok(_) => Some(TargetKind::File),
-                    Err(_) => None,
-                };
-                let is_folder = matches!(target, Some(TargetKind::Dir));
-                (FileType::Symlink { target }, is_folder)
-            } else if rec.is_dir {
-                (FileType::Dir, true)
-            } else {
-                (FileType::File, false)
-            };
-
-            if filters.exclude_hidden && rec.is_hidden {
-                if is_folder_entry {
-                    local_excluded_folders += 1;
-                } else {
-                    local_excluded_files += 1;
-                }
-                return;
-            }
-            if has_exclusions {
-                let excl = if is_folder_entry {
-                    &mut matchers.exclude_folders
-                } else {
-                    &mut matchers.exclude_files
-                };
-                let matched_excl =
-                    if rec.name_wide.len() <= 256 && rec.name_wide.iter().all(|&u| u < 0x80) {
-                        let mut raw = [0u8; 256];
-                        for (dst, &u) in raw.iter_mut().zip(rec.name_wide.iter()) {
-                            *dst = u as u8;
-                        }
-                        match std::str::from_utf8(&raw[..rec.name_wide.len()]) {
-                            Ok(ascii) => excl.matches(ascii),
-                            Err(_) => excl.matches(&String::from_utf16_lossy(rec.name_wide)),
-                        }
-                    } else {
-                        excl.matches(&String::from_utf16_lossy(rec.name_wide))
+                // Classify symlink target only for reparse points (never for normal files/dirs).
+                let (file_type, is_folder_entry) = if rec.is_reparse_surrogate {
+                    let name_arc = rec.to_arc_os_str();
+                    let target = match std::fs::metadata(os_dir.join(&*name_arc)) {
+                        Ok(meta) if meta.is_dir() => Some(TargetKind::Dir),
+                        Ok(_) => Some(TargetKind::File),
+                        Err(_) => None,
                     };
-                if matched_excl {
+                    let is_folder = matches!(target, Some(TargetKind::Dir));
+                    (FileType::Symlink { target }, is_folder)
+                } else if rec.is_dir {
+                    (FileType::Dir, true)
+                } else {
+                    (FileType::File, false)
+                };
+
+                if filters.exclude_hidden && rec.is_hidden {
                     if is_folder_entry {
                         local_excluded_folders += 1;
                     } else {
@@ -2803,233 +2993,277 @@ fn try_list_dir_local(
                     }
                     return;
                 }
-            }
-
-            let descend = rec.is_dir && can_descend_level;
-
-            // Fast reject non-matching entries BEFORE any filename heap allocation.
-            let mut passes = match filters.target {
-                FindTarget::All => true,
-                FindTarget::Files => !rec.is_dir,
-                FindTarget::Dirs => rec.is_dir,
-            };
-            if passes && has_size_filter {
-                passes = !rec.is_dir
-                    && filters.size_min.is_none_or(|min| rec.size >= min)
-                    && filters.size_max.is_none_or(|max| rec.size <= max);
-            }
-            if passes && !matchers.name.matches_wide(rec.name_wide) {
-                passes = false;
-            }
-            if passes && !filters.extensions.is_empty() {
-                if is_folder_entry {
-                    passes = false;
-                } else if rec.name_wide.len() <= 256 && rec.name_wide.iter().all(|&u| u < 0x80) {
-                    let mut raw = [0u8; 256];
-                    for (dst, &u) in raw.iter_mut().zip(rec.name_wide.iter()) {
-                        *dst = u as u8;
+                if has_exclusions {
+                    let excl = if is_folder_entry {
+                        &mut matchers.exclude_folders
+                    } else {
+                        &mut matchers.exclude_files
+                    };
+                    let matched_excl =
+                        if rec.name_wide.len() <= 256 && rec.name_wide.iter().all(|&u| u < 0x80) {
+                            let mut raw = [0u8; 256];
+                            for (dst, &u) in raw.iter_mut().zip(rec.name_wide.iter()) {
+                                *dst = u as u8;
+                            }
+                            match std::str::from_utf8(&raw[..rec.name_wide.len()]) {
+                                Ok(ascii) => excl.matches(ascii),
+                                Err(_) => excl.matches(&String::from_utf16_lossy(rec.name_wide)),
+                            }
+                        } else {
+                            excl.matches(&String::from_utf16_lossy(rec.name_wide))
+                        };
+                    if matched_excl {
+                        if is_folder_entry {
+                            local_excluded_folders += 1;
+                        } else {
+                            local_excluded_files += 1;
+                        }
+                        return;
                     }
-                    passes = match std::str::from_utf8(&raw[..rec.name_wide.len()]) {
-                        Ok(ascii) => has_extension(ascii, &filters.extensions),
-                        Err(_) => has_extension(
+                }
+
+                let descend = rec.is_dir && can_descend_level;
+
+                // Fast reject non-matching entries BEFORE any filename heap allocation.
+                let mut passes = match filters.target {
+                    FindTarget::All => true,
+                    FindTarget::Files => !rec.is_dir,
+                    FindTarget::Dirs => rec.is_dir,
+                };
+                if passes && has_size_filter {
+                    passes = !rec.is_dir
+                        && filters.size_min.is_none_or(|min| rec.size >= min)
+                        && filters.size_max.is_none_or(|max| rec.size <= max);
+                }
+                if passes && !matchers.name.matches_wide(rec.name_wide) {
+                    passes = false;
+                }
+                if passes && !filters.extensions.is_empty() {
+                    if is_folder_entry {
+                        passes = false;
+                    } else if rec.name_wide.len() <= 256 && rec.name_wide.iter().all(|&u| u < 0x80)
+                    {
+                        let mut raw = [0u8; 256];
+                        for (dst, &u) in raw.iter_mut().zip(rec.name_wide.iter()) {
+                            *dst = u as u8;
+                        }
+                        passes = match std::str::from_utf8(&raw[..rec.name_wide.len()]) {
+                            Ok(ascii) => has_extension(ascii, &filters.extensions),
+                            Err(_) => has_extension(
+                                &String::from_utf16_lossy(rec.name_wide),
+                                &filters.extensions,
+                            ),
+                        };
+                    } else {
+                        passes = has_extension(
                             &String::from_utf16_lossy(rec.name_wide),
                             &filters.extensions,
-                        ),
-                    };
-                } else {
-                    passes = has_extension(
-                        &String::from_utf16_lossy(rec.name_wide),
-                        &filters.extensions,
-                    );
+                        );
+                    }
                 }
-            }
-            let mut unknown_metadata = false;
-            if passes && has_date_filter {
-                match rec.mtime {
-                    Some(mtime) => {
-                        if filters.modified_after.is_some_and(|after| mtime < after)
-                            || filters.modified_before.is_some_and(|before| mtime > before)
-                        {
+                let mut unknown_metadata = false;
+                if passes && has_date_filter {
+                    match rec.mtime {
+                        Some(mtime) => {
+                            if filters.modified_after.is_some_and(|after| mtime < after)
+                                || filters.modified_before.is_some_and(|before| mtime > before)
+                            {
+                                passes = false;
+                            }
+                        }
+                        None => {
                             passes = false;
+                            unknown_metadata = true;
                         }
                     }
-                    None => {
-                        passes = false;
-                        unknown_metadata = true;
-                    }
                 }
-            }
 
-            // A 0-byte regular non-reparse file is always valid UTF-8 with no
-            // NUL bytes and can never match a non-empty positive literal needle.
-            if passes
-                && has_content
-                && !filters.content_negated
-                && !rec.is_dir
-                && !rec.is_reparse_surrogate
-                && rec.size == 0
-                && content_min_len > 0
-            {
-                passes = false;
-            }
-
-            if !descend && !passes && !unknown_metadata {
-                return;
-            }
-
-            // Only allocate VfsName / VPath for subdirs and actual matching entries.
-            let name_arc = rec.to_arc_os_str();
-            let vfs_name = VfsName::from(Arc::clone(&name_arc));
-            let child = child_path(&task.dir, &vfs_name);
-
-            if unknown_metadata {
-                outcome.skips.push(Skip::new(
-                    shared,
-                    (outcome.hits.len(), 0),
-                    || child.clone(),
-                    FindSkipReason::UnknownMetadata,
-                    None,
-                ));
-            }
-
-            if descend
-                && !context.nested_roots.get(task.root).is_some_and(|nested| {
-                    let fold = context.root_folds.get(task.root).copied().unwrap_or(false);
-                    nested
-                        .iter()
-                        .any(|inner| same_path(inner.segments(), child.segments(), fold))
-                })
-            {
-                outcome.subdirs.push(SubdirEntry {
-                    dir: child.clone(),
-                    os_dir: Some(os_dir.join(&*name_arc)),
-                    parent_handle: Some(dir_handle.clone()),
-                    rel_wide: Some(rec.name_wide.into()),
-                    depth: task.depth + 1,
-                });
-            }
-
-            if !passes {
-                return;
-            }
-            if has_content {
-                if rec.is_dir || rec.is_reparse_surrogate {
+                if !descend && !passes && !unknown_metadata {
                     return;
                 }
-                if filters.content_negated && rec.size > context.content_scan_limit {
+
+                // Only allocate VfsName / VPath for subdirs and actual matching entries.
+                let name_arc = rec.to_arc_os_str();
+                let vfs_name = VfsName::from(Arc::clone(&name_arc));
+                let child = child_path(&task.dir, &vfs_name);
+
+                if unknown_metadata {
                     outcome.skips.push(Skip::new(
                         shared,
                         (outcome.hits.len(), 0),
                         || child.clone(),
-                        FindSkipReason::OverLimit,
+                        FindSkipReason::UnknownMetadata,
                         None,
                     ));
-                    return;
                 }
-                scans.push((
-                    outcome.hits.len(),
-                    ScanTarget {
-                        path: child.clone(),
-                        os_path: None,
-                        parent_handle: Some(dir_handle.clone()),
-                        name_wide: Some(rec.name_wide.into()),
-                    },
-                ));
-            }
 
-            let entry = DirEntry {
-                name: vfs_name,
-                metadata: Metadata {
-                    attributes: helm_vfs::EntryAttributes {
-                        readonly: Some(rec.is_readonly),
-                        system: Some(rec.is_system),
-                        executable: None,
-                    },
-                    object_identity: None,
-                    file_type,
-                    is_hidden: rec.is_hidden,
-                    size: rec.size,
-                    mtime: rec.mtime,
-                    extras: None,
-                },
-            };
-            outcome.hits.push(Some(FindHit::from_entry(child, &entry)));
-        }
-        DirVisitEvent::BatchEnd => {
-            // Stream discovered subdirs onto the work queue right after each
-            // kernel buffer when this directory is next to publish, so other
-            // workers start on subfolders before this listing finishes while
-            // preserving exact deterministic BFS numbering.
-            if outcome.subdirs.is_empty() || shared.cancelled() {
-                return;
-            }
-            let (to_spawn, should_notify) = {
-                let mut walk = lock_or_recover(&shared.walk);
-                if walk.finished || walk.next_publish != task.seq {
-                    return;
-                }
-                let count = outcome.subdirs.len();
-                for sub in outcome.subdirs.drain(..) {
-                    let seq = walk.next_seq;
-                    walk.next_seq += 1;
-                    walk.dirs.push_back(DirTask {
-                        seq,
-                        dir: sub.dir,
-                        os_dir: sub.os_dir,
-                        parent_handle: sub.parent_handle,
-                        rel_wide: sub.rel_wide,
-                        depth: sub.depth,
-                        root: task.root,
-                        git_worktree: None,
+                if descend
+                    && !context.nested_roots.get(task.root).is_some_and(|nested| {
+                        let fold = context.root_folds.get(task.root).copied().unwrap_or(false);
+                        nested
+                            .iter()
+                            .any(|inner| same_path(inner.segments(), child.segments(), fold))
+                    })
+                {
+                    outcome.subdirs.push(SubdirEntry {
+                        dir: child.clone(),
+                        os_dir: Some(os_dir.join(&*name_arc)),
+                        parent_handle: Some(dir_handle.clone()),
+                        rel_wide: Some(rec.name_wide.into()),
+                        depth: task.depth + 1,
                     });
                 }
-                if let Some(work) = &shared.content_work {
-                    work.folders_left.fetch_add(count as u64, Ordering::SeqCst);
+
+                if !passes {
+                    return;
                 }
-                streamed_any = true;
-                let queued = walk.queued_units(context.max_workers);
-                let spawn = if walk.idle == 0 && queued > 0 && walk.workers < context.max_workers {
-                    queued.min(context.max_workers - walk.workers)
-                } else {
-                    0
+                if has_content {
+                    if rec.is_dir || rec.is_reparse_surrogate {
+                        return;
+                    }
+                    if filters.content_negated && rec.size > context.content_scan_limit {
+                        outcome.skips.push(Skip::new(
+                            shared,
+                            (outcome.hits.len(), 0),
+                            || child.clone(),
+                            FindSkipReason::OverLimit,
+                            None,
+                        ));
+                        return;
+                    }
+                    scans.push((
+                        outcome.hits.len(),
+                        ScanTarget {
+                            path: child.clone(),
+                            os_path: None,
+                            parent_handle: Some(dir_handle.clone()),
+                            name_wide: Some(rec.name_wide.into()),
+                        },
+                    ));
+                }
+
+                let entry = DirEntry {
+                    name: vfs_name,
+                    metadata: Metadata {
+                        attributes: helm_vfs::EntryAttributes {
+                            readonly: Some(rec.is_readonly),
+                            system: Some(rec.is_system),
+                            executable: None,
+                        },
+                        object_identity: None,
+                        file_type,
+                        is_hidden: rec.is_hidden,
+                        size: rec.size,
+                        mtime: rec.mtime,
+                        extras: None,
+                    },
                 };
-                walk.workers += spawn;
-                (spawn, walk.idle > 0)
-            };
-            for _ in 0..to_spawn {
-                spawn_worker(context);
+                outcome.hits.push(Some(FindHit::from_entry(child, &entry)));
             }
-            if should_notify {
-                shared.work.notify_all();
+            DirVisitEvent::BatchEnd => {
+                seen_batch = true;
+                // Flush progress counters before waking child workers so the
+                // no-progress deadline observes ongoing progress across batches.
+                flush_local_visit_counts(
+                    shared,
+                    &mut local_scanned,
+                    &mut local_excluded_folders,
+                    &mut local_excluded_files,
+                );
+                #[cfg(test)]
+                if let Some(hook) = &context.local_fast_test.on_batch_end {
+                    hook(shared.scanned.load(Ordering::SeqCst));
+                }
+                // Stream discovered subdirs onto the work queue right after each
+                // kernel buffer when this directory is next to publish, so other
+                // workers start on subfolders before this listing finishes while
+                // preserving exact deterministic BFS numbering.
+                if outcome.subdirs.is_empty() || shared.cancelled() {
+                    return;
+                }
+                let (to_spawn, should_notify) = {
+                    let mut walk = lock_or_recover(&shared.walk);
+                    if walk.finished || walk.next_publish != task.seq {
+                        return;
+                    }
+                    let count = outcome.subdirs.len();
+                    for sub in outcome.subdirs.drain(..) {
+                        let seq = walk.next_seq;
+                        walk.next_seq += 1;
+                        walk.dirs.push_back(DirTask {
+                            seq,
+                            dir: sub.dir,
+                            os_dir: sub.os_dir,
+                            parent_handle: sub.parent_handle,
+                            rel_wide: sub.rel_wide,
+                            depth: sub.depth,
+                            root: task.root,
+                            git_worktree: None,
+                        });
+                    }
+                    if let Some(work) = &shared.content_work {
+                        work.folders_left.fetch_add(count as u64, Ordering::SeqCst);
+                    }
+                    let queued = walk.queued_units(context.max_workers);
+                    let spawn =
+                        if walk.idle == 0 && queued > 0 && walk.workers < context.max_workers {
+                            queued.min(context.max_workers - walk.workers)
+                        } else {
+                            0
+                        };
+                    walk.workers += spawn;
+                    (spawn, walk.idle > 0)
+                };
+                for _ in 0..to_spawn {
+                    spawn_worker(context);
+                }
+                if should_notify {
+                    shared.work.notify_all();
+                }
             }
-        }
-    });
+        });
 
     match visit_result {
         Ok(VisitOutcome::Done) => {
-            if local_scanned > 0 {
-                shared.scanned.fetch_add(local_scanned, Ordering::Relaxed);
-            }
-            if local_excluded_folders > 0 {
-                shared
-                    .excluded_folders
-                    .fetch_add(local_excluded_folders, Ordering::SeqCst);
-            }
-            if local_excluded_files > 0 {
-                shared
-                    .excluded_files
-                    .fetch_add(local_excluded_files, Ordering::SeqCst);
-            }
+            flush_local_visit_counts(
+                shared,
+                &mut local_scanned,
+                &mut local_excluded_folders,
+                &mut local_excluded_files,
+            );
             outcome.track_scans(&scans);
             Some(Ok((outcome, scans)))
         }
         Ok(VisitOutcome::Fallback) => None,
-        Err(err) if streamed_any => Some(Err(CoreError::Vfs(VfsError::Io {
-            message: err.to_string(),
-        }))),
+        Err(err) if seen_batch => {
+            // A later kernel directory query failed after earlier batches were
+            // already visited (and possibly streamed). Match the slow path:
+            // keep hits, counts, skips, and subdirs collected so far, record a
+            // partial-listing failure, and finish without re-reading the folder.
+            flush_local_visit_counts(
+                shared,
+                &mut local_scanned,
+                &mut local_excluded_folders,
+                &mut local_excluded_files,
+            );
+            let err = CoreError::Vfs(VfsError::Io {
+                message: err.to_string(),
+            });
+            outcome.skips.push(Skip::new(
+                shared,
+                (outcome.hits.len(), 0),
+                || task.dir.clone(),
+                FindSkipReason::ListingFailed,
+                Some(err.clone()),
+            ));
+            shared.record_error(err);
+            shared.mark_partial(task.root);
+            outcome.track_scans(&scans);
+            Some(Ok((outcome, scans)))
+        }
         Err(_) => {
-            // Defer error mapping (NotFound, NotADirectory, PermissionDenied)
-            // to `provider.list` so error types and messages match identically.
+            // Defer first-query error mapping (NotFound, NotADirectory,
+            // PermissionDenied) to `provider.list` so errors match identically.
             None
         }
     }
@@ -3616,14 +3850,28 @@ enum ScanVerdict {
 /// over-limit files — never hits, not even negative ones: a `not_contains`
 /// hit needs [`ContentScan::NotFound`], a complete read of valid text. A
 /// cancelled scan is simply not a hit (the walk is stopping).
-fn scan_file(context: &WalkContext, target: &ScanTarget, read_buf: &mut [u8]) -> ScanVerdict {
+fn scan_file(
+    context: &WalkContext,
+    mut target: ScanTarget,
+    read_buf: &mut [u8],
+) -> (VPath, ScanVerdict) {
     let Some(matcher) = &context.content_matcher else {
-        return ScanVerdict::Hit(None);
+        target.parent_handle = None;
+        return (target.path, ScanVerdict::Hit(None));
     };
     let negated = context.filters.content_negated;
     context.shared.content_reads.fetch_add(1, Ordering::SeqCst);
-    let opened_fast = match (&target.parent_handle, &target.name_wide) {
-        (Some(parent), Some(name_wide)) => parent.open_sequential_disk_file(name_wide),
+    let opened_fast = match (target.parent_handle.take(), target.name_wide.take()) {
+        (Some(parent), Some(name_wide)) => {
+            #[cfg(test)]
+            if let Some(counter) = &context.local_fast_test.fast_files_opened {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }
+            let opened = parent.open_sequential_disk_file(&name_wide);
+            // Release parent folder handle immediately after NtOpenFile.
+            drop(parent);
+            opened
+        }
         _ => target
             .os_path
             .as_deref()
@@ -3660,7 +3908,7 @@ fn scan_file(context: &WalkContext, target: &ScanTarget, read_buf: &mut [u8]) ->
                 )
             })
     };
-    match scan {
+    let verdict = match scan {
         Err(err) => ScanVerdict::Skip(FindSkipReason::Unreadable, Some(err)),
         Ok(ContentScan::Matched(_)) if negated => ScanVerdict::Miss,
         Ok(ContentScan::Matched(position)) => ScanVerdict::Hit(Some(position)),
@@ -3671,7 +3919,8 @@ fn scan_file(context: &WalkContext, target: &ScanTarget, read_buf: &mut [u8]) ->
         }
         Ok(ContentScan::Binary) => ScanVerdict::Skip(FindSkipReason::Binary, None),
         Ok(ContentScan::OverLimit) => ScanVerdict::Skip(FindSkipReason::OverLimit, None),
-    }
+    };
+    (target.path, verdict)
 }
 
 /// `Some(is_folder)` when `entry` is left out on purpose: hidden under
@@ -3846,5 +4095,748 @@ mod tests {
             ListingDeadlinePolicy::default().slow_after,
             "this pin is only meaningful while it differs from listing's own default"
         );
+    }
+
+    #[cfg(windows)]
+    mod local_fast_regression_tests {
+        use super::*;
+        use crate::clock::test_support::LocalTestClock;
+        use helm_vfs::{Capabilities, LocalProvider, ReadHandle};
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::path::Path;
+
+        /// Wrapper over `LocalProvider` that delegates `is_direct_local_subtree`
+        /// and `to_os_path` while counting calls to `VfsProvider::list`.
+        struct CountingLocalProvider {
+            inner: LocalProvider,
+            list_calls: Arc<AtomicU64>,
+        }
+
+        impl VfsProvider for CountingLocalProvider {
+            fn capabilities(&self) -> Capabilities {
+                self.inner.capabilities()
+            }
+            fn list(&self, path: &VPath, options: ListOptions) -> helm_vfs::Result<ListingStream> {
+                self.list_calls.fetch_add(1, Ordering::SeqCst);
+                self.inner.list(path, options)
+            }
+            fn metadata(&self, path: &VPath) -> helm_vfs::Result<Metadata> {
+                self.inner.metadata(path)
+            }
+            fn read(&self, path: &VPath) -> helm_vfs::Result<ReadHandle> {
+                self.inner.read(path)
+            }
+            fn to_os_path(&self, path: &VPath) -> helm_vfs::Result<PathBuf> {
+                self.inner.to_os_path(path)
+            }
+            fn is_direct_local_subtree(&self, path: &VPath) -> bool {
+                self.inner.is_direct_local_subtree(path)
+            }
+            fn case_insensitive_names(&self, path: &VPath) -> bool {
+                self.inner.case_insensitive_names(path)
+            }
+        }
+
+        fn make_many_entries(dir: &Path, count: usize) {
+            // Long enough names (~40 chars -> ~152 bytes per FILE_FULL_DIR_INFO
+            // record) so ~700 entries comfortably span >= 2 64 KiB kernel batches.
+            for i in 0..count {
+                let name = if i % 100 == 0 {
+                    format!("batch_entry_match_item_{i:04}_padding_xxxx.txt")
+                } else {
+                    format!("batch_entry_other_item_{i:04}_padding_xxxx.txt")
+                };
+                std::fs::write(dir.join(name), b"payload").expect("write entry");
+            }
+        }
+
+        fn set_hidden_attr(path: &Path) {
+            let status = std::process::Command::new("attrib")
+                .arg("+H")
+                .arg(path)
+                .status()
+                .expect("run attrib");
+            assert!(status.success(), "attrib +H failed for {}", path.display());
+        }
+
+        fn create_junction(link: &Path, target: &Path) {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status()
+                .expect("run mklink /J");
+            assert!(
+                status.success(),
+                "mklink /J failed: {} -> {}",
+                link.display(),
+                target.display()
+            );
+        }
+
+        fn collect_all_hits(session: &FindSession) -> Vec<FindHit> {
+            session.with_hits(|hits| hits.to_vec())
+        }
+
+        /// Fix 1: When a later native directory query fails after earlier
+        /// batches were already streamed, keep the hits, counts, skips, and
+        /// streamed subdirs collected so far, record a ListingFailed skip,
+        /// mark the root Partial, settle Exhausted (not Failed), and never
+        /// re-read the folder via `VfsProvider::list`.
+        #[test]
+        fn mid_stream_local_dir_query_failure_keeps_partial_hits_and_never_rereads() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let sub = tmp.path().join("000_sub_alpha");
+            std::fs::create_dir(&sub).expect("mkdir sub");
+            std::fs::write(sub.join("nested_match.txt"), b"nested").expect("write nested");
+            make_many_entries(tmp.path(), 750);
+
+            let list_calls = Arc::new(AtomicU64::new(0));
+            let fast_dirs = Arc::new(AtomicU64::new(0));
+            let provider: Arc<dyn VfsProvider + Send + Sync> = Arc::new(CountingLocalProvider {
+                inner: LocalProvider::new(tmp.path().to_path_buf()),
+                list_calls: Arc::clone(&list_calls),
+            });
+
+            let query = FindQuery::new(VPath::parse("/").expect("root"), "*match*", None);
+            let session = FindSession::start_with_local_fast_test(
+                provider,
+                query,
+                FindOptions {
+                    workers: 4,
+                    ..FindOptions::default()
+                },
+                Arc::new(SystemClock),
+                default_find_deadline_policy(),
+                LocalFastTestConfig {
+                    fail_after_batch: Some(1),
+                    fast_dirs_visited: Some(Arc::clone(&fast_dirs)),
+                    ..LocalFastTestConfig::default()
+                },
+            )
+            .expect("start find");
+
+            assert!(session.wait_complete(Duration::from_secs(15)));
+            assert!(session.wait_workers_stopped(Duration::from_secs(5)));
+
+            let status = session.status();
+            assert_eq!(
+                status.outcome,
+                FindOutcome::Exhausted,
+                "single-root mid-stream error must keep partial results, not fail the whole search"
+            );
+            assert!(
+                status.failure.is_none(),
+                "partial listing must not set session failure"
+            );
+            assert_eq!(status.coverage.roots.len(), 1);
+            assert_eq!(status.coverage.roots[0].state, FindRootState::Partial);
+            assert!(!status.coverage.complete);
+            assert_eq!(status.coverage.skipped_listing_failures, 1);
+            assert!(
+                status.total > 0,
+                "hits from earlier batches must be preserved"
+            );
+            let hits = collect_all_hits(&session);
+            assert!(
+                hits.iter()
+                    .any(|h| h.path.display().ends_with("nested_match.txt")),
+                "subdirs streamed in earlier batches must still be searched"
+            );
+            assert!(
+                status.scanned > 0,
+                "scanned counts from earlier batches must be preserved"
+            );
+            assert!(
+                fast_dirs.load(Ordering::SeqCst) >= 1,
+                "native fast path must have run"
+            );
+            assert_eq!(
+                list_calls.load(Ordering::SeqCst),
+                0,
+                "partially listed folder must not be re-read via VfsProvider::list"
+            );
+            let skips = session.skipped_page(0, 50);
+            assert!(
+                skips
+                    .entries
+                    .iter()
+                    .any(|e| e.reason == FindSkipReason::ListingFailed),
+                "skipped log must record ListingFailed"
+            );
+        }
+
+        /// Fix 2: Flush `shared.scanned` at every `BatchEnd` before waking
+        /// child workers so a progressing multi-batch walk never triggers the
+        /// no-progress hard deadline.
+        #[test]
+        fn local_fast_flushes_scanned_at_each_batch_end_before_child_deadline_check() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let sub = tmp.path().join("000_sub_child");
+            std::fs::create_dir(&sub).expect("mkdir sub");
+            std::fs::write(sub.join("match_in_sub.txt"), b"ok").expect("write sub");
+            make_many_entries(tmp.path(), 750);
+
+            let clock = Arc::new(LocalTestClock::new());
+            let observed_scans = Arc::new(Mutex::new(Vec::<u64>::new()));
+            let clock_hook = Arc::clone(&clock);
+            let observed_hook = Arc::clone(&observed_scans);
+            let provider: Arc<dyn VfsProvider + Send + Sync> =
+                Arc::new(LocalProvider::new(tmp.path().to_path_buf()));
+
+            let policy = ListingDeadlinePolicy {
+                slow_after: Duration::from_secs(1),
+                stall_after: Duration::from_secs(5),
+                hard_deadline: Duration::from_secs(10),
+            };
+            let query = FindQuery::new(VPath::parse("/").expect("root"), "*match*", None);
+            let session = FindSession::start_with_local_fast_test(
+                provider,
+                query,
+                FindOptions {
+                    workers: 2,
+                    ..FindOptions::default()
+                },
+                Arc::clone(&clock) as Arc<dyn Clock>,
+                policy,
+                LocalFastTestConfig {
+                    on_batch_end: Some(Arc::new(move |scanned| {
+                        lock_or_recover(&observed_hook).push(scanned);
+                        // Advance close to hard_deadline on each batch: total
+                        // elapsed exceeds 10 s across >= 2 batches, so only a
+                        // flushed `scanned` count prevents ListingTimeout.
+                        clock_hook.advance(Duration::from_secs(6));
+                    })),
+                    ..LocalFastTestConfig::default()
+                },
+            )
+            .expect("start find");
+
+            assert!(session.wait_complete(Duration::from_secs(15)));
+            assert!(session.wait_workers_stopped(Duration::from_secs(5)));
+
+            let scans = lock_or_recover(&observed_scans).clone();
+            assert!(
+                scans.len() >= 2,
+                "expected at least 2 kernel batches, observed {}",
+                scans.len()
+            );
+            assert!(
+                scans[0] > 0,
+                "shared.scanned must be flushed before first BatchEnd wakes children, got 0"
+            );
+            assert!(
+                scans.windows(2).all(|w| w[1] > w[0]),
+                "shared.scanned must advance at every BatchEnd: {scans:?}"
+            );
+            let status = session.status();
+            assert_eq!(status.outcome, FindOutcome::Exhausted);
+            assert!(
+                status.failure.is_none(),
+                "progressing walk must not time out: {:?}",
+                status.failure
+            );
+        }
+
+        /// Fix 3: Both cancelled (`Stopped`) and timed-out (`ListingTimeout`)
+        /// walks must clear unpublished `dirs`/`scans`/`outcomes` immediately
+        /// and drop all open `LocalDirHandle`s while `FindSession` (and its
+        /// published hits) remains alive on screen.
+        #[test]
+        fn early_stop_and_timeout_clear_unpublished_work_and_release_dir_handles() {
+            // --- Sub-case A: user stops search while subdirs & scans are queued ---
+            {
+                let tmp = tempfile::tempdir().expect("tempdir");
+                let tree = tmp.path().join("removable_stop");
+                std::fs::create_dir(&tree).expect("mkdir tree");
+                for i in 0..12 {
+                    let sub = tree.join(format!("sub_{i:02}"));
+                    std::fs::create_dir(&sub).expect("mkdir sub");
+                    std::fs::write(sub.join("note.txt"), b"NEEDLE").expect("write");
+                }
+                std::fs::write(tree.join("root_match.txt"), b"NEEDLE").expect("write");
+
+                let provider: Arc<dyn VfsProvider + Send + Sync> =
+                    Arc::new(LocalProvider::new(tree.clone()));
+                let query = FindQuery::new(
+                    VPath::parse("/").expect("root"),
+                    "*.txt",
+                    Some("NEEDLE".to_owned()),
+                );
+
+                let batches = Arc::new(AtomicU64::new(0));
+                let shared_slot: Arc<Mutex<Option<Arc<Shared>>>> = Arc::new(Mutex::new(None));
+                let shared_hook = Arc::clone(&shared_slot);
+                let batches_hook = Arc::clone(&batches);
+                let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+                let ready_rx = Arc::new(Mutex::new(ready_rx));
+                let session = FindSession::start_with_local_fast_test(
+                    provider,
+                    query,
+                    FindOptions {
+                        workers: 1,
+                        ..FindOptions::default()
+                    },
+                    Arc::new(SystemClock),
+                    default_find_deadline_policy(),
+                    LocalFastTestConfig {
+                        on_batch_end: Some(Arc::new(move |_| {
+                            let n = batches_hook.fetch_add(1, Ordering::SeqCst) + 1;
+                            if n == 2 {
+                                let _ = lock_or_recover(&ready_rx).recv();
+                                if let Some(shared) = lock_or_recover(&shared_hook).as_ref() {
+                                    shared.request_cancel();
+                                }
+                            }
+                        })),
+                        ..LocalFastTestConfig::default()
+                    },
+                )
+                .expect("start find");
+                *lock_or_recover(&shared_slot) = Some(Arc::clone(&session.shared));
+                let _ = ready_tx.send(());
+
+                assert!(session.wait_complete(Duration::from_secs(10)));
+                assert!(session.wait_workers_stopped(Duration::from_secs(5)));
+
+                // Session stays ALIVE here (simulating results still on screen).
+                assert_eq!(session.outcome(), FindOutcome::Stopped);
+                assert_eq!(
+                    session.unpublished_work_counts(),
+                    (0, 0, 0),
+                    "stopped search must clear queued dirs, scans, and outcomes"
+                );
+                std::fs::remove_dir_all(&tree).expect(
+                    "stopped search must release all directory handles so tree can be deleted while session is alive",
+                );
+                assert!(!tree.exists());
+                // Published hits remain readable on the live session.
+                assert!(session.hit_count() >= 1);
+            }
+
+            // --- Sub-case B: direct timeout path clears unpublished work & handles ---
+            {
+                let tmp = tempfile::tempdir().expect("tempdir");
+                let tree = tmp.path().join("removable_timeout");
+                std::fs::create_dir(&tree).expect("mkdir tree");
+                // Empty subdirs do not advance `scanned`, so advancing the
+                // stepped clock past `hard_deadline` on `sub_00`'s BatchEnd
+                // deterministically trips `ListingTimeout` on `sub_01` while
+                // `sub_02..sub_07` are still queued with open parent handles.
+                for i in 0..8 {
+                    let sub = tree.join(format!("sub_{i:02}"));
+                    std::fs::create_dir(&sub).expect("mkdir sub");
+                }
+                std::fs::write(tree.join("root_hit.txt"), b"x").expect("write");
+
+                let clock = Arc::new(LocalTestClock::new());
+                let clock_hook = Arc::clone(&clock);
+                let provider: Arc<dyn VfsProvider + Send + Sync> =
+                    Arc::new(LocalProvider::new(tree.clone()));
+                let policy = ListingDeadlinePolicy {
+                    slow_after: Duration::from_secs(1),
+                    stall_after: Duration::from_secs(5),
+                    hard_deadline: Duration::from_secs(10),
+                };
+                let query = FindQuery::new(VPath::parse("/").expect("root"), "*.txt", None);
+                let session = FindSession::start_with_local_fast_test(
+                    provider,
+                    query,
+                    FindOptions {
+                        workers: 1,
+                        ..FindOptions::default()
+                    },
+                    Arc::clone(&clock) as Arc<dyn Clock>,
+                    policy,
+                    LocalFastTestConfig {
+                        on_batch_end: Some(Arc::new(move |_| {
+                            clock_hook.advance(Duration::from_secs(30));
+                        })),
+                        ..LocalFastTestConfig::default()
+                    },
+                )
+                .expect("start find");
+
+                assert!(session.wait_complete(Duration::from_secs(10)));
+                assert!(session.wait_workers_stopped(Duration::from_secs(5)));
+
+                assert_eq!(session.outcome(), FindOutcome::Failed);
+                assert_eq!(
+                    session.unpublished_work_counts(),
+                    (0, 0, 0),
+                    "timed-out search must clear queued dirs, scans, and outcomes"
+                );
+                assert!(
+                    session.hit_count() >= 1,
+                    "hits already published before timeout must remain readable"
+                );
+                std::fs::remove_dir_all(&tree).expect(
+                    "timed-out search must release all directory handles so tree can be deleted while session is alive",
+                );
+                assert!(!tree.exists());
+            }
+        }
+
+        /// Fix 4: Removing the listed-size shortcut ensures an unreadable
+        /// 0-byte file is still opened and reported as `Unreadable`, matching
+        /// the slow path identically.
+        #[test]
+        fn content_search_opens_empty_locked_file_and_reports_unreadable_skip() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let locked_path = tmp.path().join("locked_empty.txt");
+            std::fs::write(&locked_path, b"").expect("create empty file");
+            std::fs::write(tmp.path().join("plain_empty.txt"), b"").expect("create plain empty");
+            std::fs::write(tmp.path().join("has_needle.txt"), b"prefix NEEDLE suffix")
+                .expect("create needle file");
+
+            // Hold an exclusive handle with share_mode(0) so reads fail.
+            let _lock = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&locked_path)
+                .expect("exclusively lock empty file");
+
+            let provider: Arc<dyn VfsProvider + Send + Sync> =
+                Arc::new(LocalProvider::new(tmp.path().to_path_buf()));
+
+            let run = |disable_fast: bool| {
+                let fast_files = Arc::new(AtomicU64::new(0));
+                let query = FindQuery::new(
+                    VPath::parse("/").expect("root"),
+                    "*.txt",
+                    Some("NEEDLE".to_owned()),
+                );
+                let session = FindSession::start_with_local_fast_test(
+                    Arc::clone(&provider),
+                    query,
+                    FindOptions {
+                        workers: 2,
+                        ..FindOptions::default()
+                    },
+                    Arc::new(SystemClock),
+                    default_find_deadline_policy(),
+                    LocalFastTestConfig {
+                        disable_local_fast_path: disable_fast,
+                        fast_files_opened: Some(Arc::clone(&fast_files)),
+                        ..LocalFastTestConfig::default()
+                    },
+                )
+                .expect("start");
+                assert!(session.wait_complete(Duration::from_secs(10)));
+                assert!(session.wait_workers_stopped(Duration::from_secs(5)));
+                let hits: Vec<VPath> = collect_all_hits(&session)
+                    .into_iter()
+                    .map(|h| h.path)
+                    .collect();
+                let status = session.status();
+                let skips: Vec<(String, FindSkipReason)> = session
+                    .skipped_page(0, 50)
+                    .entries
+                    .into_iter()
+                    .map(|e| (e.path.text, e.reason))
+                    .collect();
+                (hits, status, skips, fast_files.load(Ordering::SeqCst))
+            };
+
+            let (fast_hits, fast_status, fast_skips, fast_opens) = run(false);
+            let (slow_hits, slow_status, slow_skips, slow_opens) = run(true);
+
+            assert_eq!(fast_opens, 3, "fast path must open all 3 candidate files");
+            assert_eq!(slow_opens, 0, "slow path must not use native file opens");
+            assert_eq!(fast_hits, slow_hits);
+            assert_eq!(fast_hits.len(), 1);
+            assert_eq!(fast_status.coverage.skipped_unreadable, 1);
+            assert_eq!(
+                fast_status.coverage.skipped_unreadable,
+                slow_status.coverage.skipped_unreadable
+            );
+            assert_eq!(
+                fast_status.coverage.content_reads,
+                slow_status.coverage.content_reads
+            );
+            assert_eq!(fast_skips, slow_skips);
+            assert!(fast_skips
+                .iter()
+                .any(|(p, r)| p.ends_with("locked_empty.txt") && *r == FindSkipReason::Unreadable));
+        }
+
+        /// End-to-end parity test: runs BOTH the native fast path and the
+        /// `VfsProvider::list`/`read` slow path over the same real folder tree
+        /// containing nested folders, empty & hidden files, a Windows junction,
+        /// long names, a locked file, `.gitignore`, buffer-border-spanning
+        /// content, binary/invalid-UTF-8 files, and > 1 64 KiB kernel batch,
+        /// asserting identical hits, order, metadata, skips, and counts.
+        #[test]
+        fn local_fast_and_slow_paths_have_exact_parity_on_hostile_real_tree() {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let root = tmp.path();
+
+            // 1. Multi-batch root (> 64 KiB of FILE_FULL_DIR_INFO records).
+            make_many_entries(root, 720);
+
+            // 2. Nested folders + long filename (> 140 chars) + deep path (> 260 chars).
+            let deep = root
+                .join("nested_alpha")
+                .join("deep_level_one_segment_xxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+                .join("deep_level_two_segment_yyyyyyyyyyyyyyyyyyyyyyyyyyyy")
+                .join("deep_level_three_segment_zzzzzzzzzzzzzzzzzzzzzzzzzz");
+            std::fs::create_dir_all(&deep).expect("mkdir deep");
+            let long_name = format!("long_match_{}_tail.txt", "a".repeat(120));
+            std::fs::write(deep.join(&long_name), b"before BORDER_NEEDLE after")
+                .expect("write long file");
+
+            // 3. Empty file, hidden file, hidden folder, and non-hidden dotfile.
+            std::fs::write(root.join("empty_match.txt"), b"").expect("write empty");
+            let hidden_file = root.join("hidden_match.txt");
+            std::fs::write(&hidden_file, b"hidden BORDER_NEEDLE").expect("write hidden file");
+            set_hidden_attr(&hidden_file);
+            let hidden_dir = root.join("hidden_folder");
+            std::fs::create_dir(&hidden_dir).expect("mkdir hidden_dir");
+            std::fs::write(hidden_dir.join("inside_hidden_match.txt"), b"BORDER_NEEDLE")
+                .expect("write inside hidden_dir");
+            set_hidden_attr(&hidden_dir);
+            std::fs::write(root.join(".dotfile_match.txt"), b"dotfile BORDER_NEEDLE")
+                .expect("write dotfile");
+
+            // 4. Windows directory junction pointing to a nested target (must not descend).
+            let junc_target = root.join("junction_target");
+            std::fs::create_dir(&junc_target).expect("mkdir junction_target");
+            std::fs::write(
+                junc_target.join("target_match.txt"),
+                b"in target BORDER_NEEDLE",
+            )
+            .expect("write junction target file");
+            let junction = root.join("junction_match_link");
+            create_junction(&junction, &junc_target);
+
+            // 5. Locked unreadable file (non-empty) and locked empty file.
+            let locked_nonempty = root.join("locked_match.txt");
+            std::fs::write(&locked_nonempty, b"BORDER_NEEDLE").expect("write locked");
+            let _lock1 = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&locked_nonempty)
+                .expect("lock nonempty");
+            let locked_empty = root.join("locked_empty_match.txt");
+            std::fs::write(&locked_empty, b"").expect("write locked empty");
+            let _lock2 = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&locked_empty)
+                .expect("lock empty");
+
+            // 6. Content spanning the 64 KiB read buffer boundary + binary + invalid UTF-8.
+            let mut border_bytes = vec![b'x'; 65_530];
+            border_bytes.extend_from_slice(b"BORDER_NEEDLE");
+            border_bytes.extend_from_slice(b"\nsecond line\n");
+            std::fs::write(root.join("border_match.txt"), &border_bytes)
+                .expect("write border file");
+            std::fs::write(root.join("binary_match.txt"), b"abc\0BORDER_NEEDLE")
+                .expect("write binary file");
+            std::fs::write(root.join("bad_utf8_match.txt"), b"abc\xff\xfeNO_HIT_HERE")
+                .expect("write invalid utf8");
+
+            // 7. Real git repository + `.gitignore` (tested both off and on).
+            let git_init = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(root)
+                .status()
+                .expect("run git init");
+            assert!(git_init.success(), "git init failed");
+            std::fs::write(root.join(".gitignore"), b"ignored_match.txt\n")
+                .expect("write .gitignore");
+            std::fs::write(root.join("ignored_match.txt"), b"BORDER_NEEDLE")
+                .expect("write ignored");
+
+            let provider: Arc<dyn VfsProvider + Send + Sync> =
+                Arc::new(LocalProvider::new(root.to_path_buf()));
+
+            #[derive(Debug, PartialEq, Eq)]
+            struct HitSnapshot {
+                path: VPath,
+                is_dir: bool,
+                is_symlink: bool,
+                is_hidden: bool,
+                size: u64,
+                mtime: Option<i64>,
+                match_line: Option<u64>,
+                match_column: Option<u64>,
+            }
+
+            #[derive(Debug, PartialEq, Eq)]
+            struct Snapshot {
+                outcome: FindOutcome,
+                hits: Vec<HitSnapshot>,
+                scanned: u64,
+                excluded_folders: u64,
+                excluded_files: u64,
+                skipped_git_ignored: u64,
+                skipped_unreadable: u64,
+                skipped_binary: u64,
+                skipped_invalid_encoding: u64,
+                skipped_over_limit: u64,
+                skipped_listing_failures: u64,
+                skipped_unknown_metadata: u64,
+                content_reads: u64,
+                complete: bool,
+                skips: Vec<(String, FindSkipReason)>,
+            }
+
+            let run = |query: FindQuery, disable_fast: bool| -> (Snapshot, u64, u64) {
+                let fast_dirs = Arc::new(AtomicU64::new(0));
+                let fast_files = Arc::new(AtomicU64::new(0));
+                let session = FindSession::start_with_local_fast_test(
+                    Arc::clone(&provider),
+                    query,
+                    FindOptions {
+                        workers: 4,
+                        ..FindOptions::default()
+                    },
+                    Arc::new(SystemClock),
+                    default_find_deadline_policy(),
+                    LocalFastTestConfig {
+                        disable_local_fast_path: disable_fast,
+                        fast_dirs_visited: Some(Arc::clone(&fast_dirs)),
+                        fast_files_opened: Some(Arc::clone(&fast_files)),
+                        ..LocalFastTestConfig::default()
+                    },
+                )
+                .expect("start find");
+                assert!(session.wait_complete(Duration::from_secs(20)));
+                assert!(session.wait_workers_stopped(Duration::from_secs(5)));
+
+                let status = session.status();
+                let hits = collect_all_hits(&session)
+                    .into_iter()
+                    .map(|h| HitSnapshot {
+                        path: h.path,
+                        is_dir: h.is_dir,
+                        is_symlink: h.is_symlink,
+                        is_hidden: h.is_hidden,
+                        size: h.size,
+                        mtime: h.mtime,
+                        match_line: h.match_line,
+                        match_column: h.match_column,
+                    })
+                    .collect();
+                let skips = session
+                    .skipped_page(0, 200)
+                    .entries
+                    .into_iter()
+                    .map(|e| (e.path.text, e.reason))
+                    .collect();
+                let cov = status.coverage;
+                (
+                    Snapshot {
+                        outcome: status.outcome,
+                        hits,
+                        scanned: status.scanned,
+                        excluded_folders: cov.excluded_folders,
+                        excluded_files: cov.excluded_files,
+                        skipped_git_ignored: cov.skipped_git_ignored,
+                        skipped_unreadable: cov.skipped_unreadable,
+                        skipped_binary: cov.skipped_binary,
+                        skipped_invalid_encoding: cov.skipped_invalid_encoding,
+                        skipped_over_limit: cov.skipped_over_limit,
+                        skipped_listing_failures: cov.skipped_listing_failures,
+                        skipped_unknown_metadata: cov.skipped_unknown_metadata,
+                        content_reads: cov.content_reads,
+                        complete: cov.complete,
+                        skips,
+                    },
+                    fast_dirs.load(Ordering::SeqCst),
+                    fast_files.load(Ordering::SeqCst),
+                )
+            };
+
+            // Case 1: Name search with hidden included (covers multi-batch, junction, long name, dotfile).
+            let q_name = FindQuery::new(VPath::parse("/").expect("root"), "*match*", None);
+            let (fast, fast_dirs, _) = run(q_name.clone(), false);
+            let (slow, slow_dirs, _) = run(q_name, true);
+            assert!(fast_dirs >= 5, "fast path must list nested dirs");
+            assert_eq!(slow_dirs, 0, "slow path must not use fast path");
+            assert_eq!(fast, slow, "name search fast vs slow mismatch");
+            assert!(
+                fast.hits
+                    .iter()
+                    .any(|h| h.path.display().ends_with("junction_match_link") && h.is_symlink),
+                "junction must appear as symlink hit"
+            );
+            assert!(
+                !fast
+                    .hits
+                    .iter()
+                    .any(|h| h.path.display().contains("junction_match_link/")),
+                "junction must never be descended"
+            );
+
+            // Case 2: Name search with hidden excluded + folder exclusion.
+            let mut q_excl = FindQuery::new(VPath::parse("/").expect("root"), "*match*", None);
+            q_excl.filters.exclude_hidden = true;
+            q_excl.filters.exclude_folders = vec!["junction_target".to_owned()];
+            let (fast, fast_dirs, _) = run(q_excl.clone(), false);
+            let (slow, slow_dirs, _) = run(q_excl, true);
+            assert!(fast_dirs >= 4);
+            assert_eq!(slow_dirs, 0);
+            assert_eq!(fast, slow, "excluded name search fast vs slow mismatch");
+            assert!(fast.excluded_folders >= 2);
+            assert!(fast.excluded_files >= 1);
+
+            // Case 3: Content search spanning 64 KiB buffer border + locked + binary + invalid UTF-8.
+            let q_content = FindQuery::new(
+                VPath::parse("/").expect("root"),
+                "*match*",
+                Some("BORDER_NEEDLE".to_owned()),
+            );
+            let (fast, fast_dirs, fast_files) = run(q_content.clone(), false);
+            let (slow, slow_dirs, slow_files) = run(q_content, true);
+            assert!(fast_dirs >= 5);
+            assert!(fast_files >= 8);
+            assert_eq!(slow_dirs, 0);
+            assert_eq!(slow_files, 0);
+            assert_eq!(fast, slow, "content search fast vs slow mismatch");
+            assert!(
+                fast.hits
+                    .iter()
+                    .any(|h| h.path.display().ends_with("border_match.txt")),
+                "buffer-border-spanning content must match"
+            );
+            assert_eq!(fast.skipped_unreadable, 2);
+            assert_eq!(fast.skipped_binary, 1);
+            assert_eq!(fast.skipped_invalid_encoding, 1);
+
+            // Case 4: Negative content search.
+            let mut q_neg = FindQuery::new(
+                VPath::parse("/").expect("root"),
+                "*match*",
+                Some("BORDER_NEEDLE".to_owned()),
+            );
+            q_neg.filters.content_negated = true;
+            let (fast, fast_dirs, fast_files) = run(q_neg.clone(), false);
+            let (slow, slow_dirs, slow_files) = run(q_neg, true);
+            assert!(fast_dirs >= 5);
+            assert!(fast_files >= 8);
+            assert_eq!(slow_dirs, 0);
+            assert_eq!(slow_files, 0);
+            assert_eq!(fast, slow, "negated content search fast vs slow mismatch");
+
+            // Case 5: `.gitignore` enabled (must skip `ignored_match.txt` identically).
+            let mut q_git = FindQuery::new(VPath::parse("/").expect("root"), "*match*", None);
+            q_git.filters.skip_git_ignored = true;
+            let (fast, _, _) = run(q_git.clone(), false);
+            let (slow, _, _) = run(q_git, true);
+            assert_eq!(fast, slow, "git-ignored search fast vs slow mismatch");
+            assert!(fast.skipped_git_ignored >= 1);
+            assert!(
+                !fast
+                    .hits
+                    .iter()
+                    .any(|h| h.path.display().ends_with("ignored_match.txt")),
+                "git-ignored file must be skipped"
+            );
+        }
     }
 }

@@ -15,8 +15,16 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+
+static LIVE_DIR_HANDLES: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of currently open [`LocalDirHandle`] kernel handles across the
+/// process. Intended for deterministic handle-leak regression tests.
+pub fn live_dir_handles() -> usize {
+    LIVE_DIR_HANDLES.load(Ordering::SeqCst)
+}
 
 /// Outcome of attempting a native direct-local directory visit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -303,6 +311,13 @@ mod win_nt {
     unsafe impl Sync for OwnedDirHandle {}
 
     impl OwnedDirHandle {
+        pub(super) fn new(raw: *mut c_void) -> Self {
+            if !raw.is_null() && raw != INVALID_HANDLE_VALUE.0 {
+                super::LIVE_DIR_HANDLES.fetch_add(1, Ordering::SeqCst);
+            }
+            Self(raw)
+        }
+
         #[inline]
         pub(super) fn raw(&self) -> *mut c_void {
             self.0
@@ -314,6 +329,7 @@ mod win_nt {
             if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE.0 {
                 // SAFETY: `self.0` is an exclusively owned valid Win32 handle.
                 let _ = unsafe { CloseHandle(HANDLE(self.0)) };
+                super::LIVE_DIR_HANDLES.fetch_sub(1, Ordering::SeqCst);
             }
         }
     }
@@ -338,7 +354,7 @@ mod win_nt {
         if !known_dir && !file.metadata()?.is_dir() {
             return Err(io::Error::from_raw_os_error(ERROR_DIRECTORY.0 as i32));
         }
-        Ok(OwnedDirHandle(file.into_raw_handle()))
+        Ok(OwnedDirHandle::new(file.into_raw_handle()))
     }
 
     pub(super) fn open_dir_relative(
@@ -384,7 +400,7 @@ mod win_nt {
         if status < 0 {
             return Err(ntstatus_to_io_error(status));
         }
-        Ok(OwnedDirHandle(handle))
+        Ok(OwnedDirHandle::new(handle))
     }
 
     pub(super) fn open_file_relative(parent: *mut c_void, name_wide: &[u16]) -> io::Result<File> {
@@ -629,6 +645,13 @@ mod tests {
         let mut content = Vec::new();
         file.read_to_end(&mut content)?;
         assert_eq!(content, b"hello-nt");
+
+        // Verify live_dir_handles tracks open LocalDirHandles accurately.
+        let before = live_dir_handles();
+        drop(sub_handle);
+        assert_eq!(live_dir_handles(), before - 1);
+        drop(root_handle);
+        assert_eq!(live_dir_handles(), before - 2);
         Ok(())
     }
 
