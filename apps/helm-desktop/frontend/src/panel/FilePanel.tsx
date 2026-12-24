@@ -24,7 +24,6 @@ import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMo
 
 import { query } from "../api";
 import { onFavoritesInvalidated } from "../events";
-import { onListingSnapshot, recordPushedListingGeneration } from "./listingSnapshot";
 import {
   deriveKeyboardContextMenuIntent,
   type ContextMenuIntent,
@@ -737,34 +736,11 @@ export function FilePanel(props: FilePanelProps) {
   onCleanup(() => sortOrchestrator.dispose());
   onMount(() => {
     let alive = true;
-    let unlistenFav: (() => void) | undefined;
-    let unlistenSnap: (() => void) | undefined;
+    let unlisten: (() => void) | undefined;
     void onFavoritesInvalidated(() => {
       if (alive) void sortOrchestrator.refreshChrome();
-    }).then((stop) => { if (alive) unlistenFav = stop; else stop(); });
-    void onListingSnapshot((snapshot) => {
-      if (!alive || snapshot.tab !== props.tab) return;
-      if (glideTargetPx != null || (scroller != null && scroller.scrollTop !== 0)) return;
-      const current = window_();
-      if (
-        current != null
-        && current.source_id === snapshot.window.source_id
-        && snapshot.window.generation < current.generation
-      ) {
-        return;
-      }
-      const isInitialProbe = snapshot.window.initial_read_count != null;
-      const total = viewLength(snapshot.window, 0);
-      const needed = isInitialProbe ? 0 : windowFor(currentViewport(), total).len;
-      if (!isInitialProbe && snapshot.window.rows.length < Math.min(needed, total)) {
-        return;
-      }
-      const request = { offset: 0, len: isInitialProbe ? 0 : snapshot.window.rows.length };
-      if (sortOrchestrator.publishPushed(snapshot, request)) {
-        recordPushedListingGeneration(snapshot.tab, snapshot.generation);
-      }
-    }).then((stop) => { if (alive) unlistenSnap = stop; else stop(); }, () => undefined);
-    onCleanup(() => { alive = false; unlistenFav?.(); unlistenSnap?.(); });
+    }).then((stop) => { if (alive) unlisten = stop; else stop(); });
+    onCleanup(() => { alive = false; unlisten?.(); });
   });
 
   // Keyboard glide: where cursor movement wants the viewport. The scroll

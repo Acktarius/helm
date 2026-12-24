@@ -10,10 +10,6 @@ import {
   routeCoreEvent,
 } from "./events";
 import type { Event as CoreEvent } from "./generated/api";
-import {
-  consumePushedListingGeneration,
-  recordPushedListingGeneration,
-} from "./panel/listingSnapshot";
 
 describe("reading an invalidation event", () => {
   it("names the tab for an update", () => {
@@ -247,17 +243,5 @@ describe("find invalidation", () => {
       onFind: (session, generation) => seen.push([session, generation]),
     });
     expect(seen).toEqual([[19, 4]]);
-  });
-});
-
-describe("pushed listing snapshot deduplication", () => {
-  it("consumes only the exact pushed (tab, generation) once and never skips a newer generation", () => {
-    recordPushedListingGeneration(7, 42);
-    expect(consumePushedListingGeneration(7, 43)).toBe(false);
-    expect(consumePushedListingGeneration(7, undefined)).toBe(false);
-    expect(consumePushedListingGeneration(8, 42)).toBe(false);
-    expect(consumePushedListingGeneration(7, 42)).toBe(true);
-    // Consumed once; any repeat invalidation still triggers a normal refetch.
-    expect(consumePushedListingGeneration(7, 42)).toBe(false);
   });
 });

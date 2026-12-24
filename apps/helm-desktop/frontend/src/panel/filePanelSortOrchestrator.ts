@@ -125,15 +125,6 @@ export function createFilePanelSortOrchestrator(options: FilePanelSortOrchestrat
     dispose(): void { alive = false; sequence += 1; windowSequence += 1; settleCapacityThrough(capacitySequence); },
     /** True when the latest sequenced full projection has already settled. */
     isSettled(): boolean { return settledSequence === sequence; },
-    /**
-     * Publish a desktop-pushed first-screen projection (`helm://listing-snapshot`)
-     * directly, superseding any older in-flight fetch for this tab.
-     */
-    publishPushed(projection: PanelProjection, request: WindowRequest): boolean {
-      if (!alive || projection.tab !== options.tab()) return false;
-      const seq = ++sequence;
-      return publish(seq, projection.tab, request, projection, true);
-    },
     /** Initial/tab load: one chrome/window pair. */
     async initial(request: WindowRequest): Promise<void> {
       const seq = ++sequence;

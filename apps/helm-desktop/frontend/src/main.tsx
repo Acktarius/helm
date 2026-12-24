@@ -72,10 +72,8 @@ import {
 import { autorunRequested, enableInstrumentationForAutorun, runAcceptance } from "./acceptance";
 import {
   onFileColorsChanged,
-  onFindSnapshot,
   onFindUpdated,
   onFolderTreeChanged,
-  onJobSnapshot,
   onJobUpdated,
   onListingInvalidated,
   onLocationsChanged,
@@ -108,7 +106,6 @@ import { claimsBrowserAccelerator, CommandKeyHold, routeKeyDown } from "./keys/k
 import { applyFilenameSearchMode, filenameSearchInput, filenameSearchMode, isRightAltPressed, quickFilterSeedInput, setRightAltPressed } from "./keys/quickSearchInput";
 import { routeFilenameSearch } from "./keys/filenameSearchRoute";
 import { previewSelectionCommand } from "./panel/selectionPreview";
-import { consumePushedListingGeneration } from "./panel/listingSnapshot";
 import { LinkPrompt } from "./keys/LinkPrompt";
 import { EditSessionsChrome } from "./edit-sessions/EditSessionsChrome";
 import { NamePrompt } from "./keys/NamePromptDialog";
@@ -7024,11 +7021,9 @@ function App(props: AppProps) {
     // Core says which tab went stale; the panel re-queries it. The tab id is
     // an address, not data — nothing rendered comes from the event itself,
     // which is what lets the shell's pump coalesce and drop them.
-    void onListingInvalidated((tab, generation) => {
+    void onListingInvalidated((tab) => {
       recordEvent();
-      if (!consumePushedListingGeneration(tab, generation)) {
-        setStale(tab, (n) => n + 1);
-      }
+      setStale(tab, (n) => n + 1);
       // The only witness the shell has of a rescan, which can re-point a
       // tab's chosen set with no command executing at all — so an open
       // permanent-delete confirmation for this tab must stop being
@@ -7120,20 +7115,13 @@ function App(props: AppProps) {
       ]),
       0,
     );
-    void onJobSnapshot((snapshot) => {
-      queue.applyJobSnapshot(snapshot);
-    });
-    void onJobUpdated((job, generation) => {
+    void onJobUpdated((job) => {
       recordEvent();
-      if (queue.wasJobSnapshotApplied(job, generation)) return;
       invalidateJob(job);
     });
-    void onFindSnapshot((snapshot) => {
-      findController.onFindSnapshot(snapshot);
-    });
-    void onFindUpdated((session, generation) => {
+    void onFindUpdated((session) => {
       recordEvent();
-      findController.onFindUpdated(session, generation);
+      findController.onFindUpdated(session);
     });
 
     let disposedLocationsListener = false;

@@ -235,48 +235,6 @@ describe("createQueueStore", () => {
     expect(runQuery.mock.calls).toEqual([[{ Job: { job: 11 } }]]);
   });
 
-  it("applyJobSnapshot updates summary, job, and undo synchronously with zero queries", () => {
-    const runQuery = vi.fn(async (): Promise<QueryResult> => {
-      throw new Error("should not query when pushed snapshot covers closed band");
-    });
-    const store = createQueueStore({ query: runQuery });
-    const completed = { ...job(12, "Completed"), generation: 4 };
-    const summary = {
-      counts: {
-        queued: 0,
-        preparing: 0,
-        running: 0,
-        paused: 0,
-        awaiting_decision: 0,
-        completed: 1,
-        completed_with_errors: 0,
-        cancelled: 0,
-        failed: 0,
-      },
-      active_total: 0,
-      history_total: 1,
-      featured: [],
-      unreviewed_issue_total: 0,
-      order_generation: 1,
-    };
-    const undo: UndoInfo = { state: "Empty", disabled_reason: "Nothing to undo" };
-
-    store.applyJobSnapshot({
-      job_id: 12,
-      generation: 4,
-      job: completed,
-      summary,
-      undo,
-    });
-
-    expect(store.wasJobSnapshotApplied(12, 4)).toBe(true);
-    expect(store.wasJobSnapshotApplied(12, 5)).toBe(false);
-    expect(store.queueSummary()).toEqual(summary);
-    expect(store.job(12)()).toEqual(completed);
-    expect(store.undo()).toEqual(undo);
-    expect(runQuery).not.toHaveBeenCalled();
-  });
-
   it("exposes panelOpen toggled by openPanel / closePanel", () => {
     const store = createQueueStore({
       query: async () => {

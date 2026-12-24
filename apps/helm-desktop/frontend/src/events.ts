@@ -12,52 +12,11 @@
  */
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-import type {
-  Event as CoreEvent,
-  FindResultsPage,
-  FindStatus,
-  FolderTreeView,
-  JobInfo,
-  PaneSide,
-  QueueSummary,
-  UndoInfo,
-} from "./generated/api";
+import type { Event as CoreEvent, FolderTreeView, PaneSide } from "./generated/api";
 
 /** Must match `EVENT_CHANNEL` in `src/events.rs`. */
 const CHANNEL = "helm://listing";
-const FIND_SNAPSHOT_CHANNEL = "helm://find-snapshot";
-const JOB_SNAPSHOT_CHANNEL = "helm://job-snapshot";
 
-export interface FindPushSnapshot {
-  session: number;
-  generation: number;
-  status: FindStatus;
-  results: FindResultsPage;
-}
-
-export interface JobPushSnapshot {
-  job_id: number;
-  generation: number;
-  job: JobInfo | null;
-  summary: QueueSummary;
-  undo: UndoInfo;
-}
-
-export function onFindSnapshot(
-  onSnapshot: (snapshot: FindPushSnapshot) => void,
-): Promise<UnlistenFn> {
-  return listen<FindPushSnapshot>(FIND_SNAPSHOT_CHANNEL, (message) => {
-    onSnapshot(message.payload);
-  });
-}
-
-export function onJobSnapshot(
-  onSnapshot: (snapshot: JobPushSnapshot) => void,
-): Promise<UnlistenFn> {
-  return listen<JobPushSnapshot>(JOB_SNAPSHOT_CHANNEL, (message) => {
-    onSnapshot(message.payload);
-  });
-}
 /** Singleton favorites-cache invalidation; data is recovered through typed queries. */
 export function onFavoritesInvalidated(onInvalidated: () => void): Promise<UnlistenFn> {
   return listen("helm://favorites", onInvalidated);
@@ -299,7 +258,7 @@ export function onFolderTreeChanged(callback: NonNullable<CoreEventHandlers["onF
  * *sourced* from a channel that drops. The tab id is an address, not data.
  */
 export async function onListingInvalidated(
-  onInvalidated: (tab: number, generation?: number) => void,
+  onInvalidated: (tab: number) => void,
   onGitInvalidated: (tab: number) => void = onInvalidated,
   onEnrichmentInvalidated: (tab: number) => void = onGitInvalidated,
 ): Promise<UnlistenFn> {
@@ -308,9 +267,7 @@ export async function onListingInvalidated(
     if (tab === null) return;
     if ("GitMarkersChanged" in message.payload) onGitInvalidated(tab);
     else if ("EnrichmentChanged" in message.payload) onEnrichmentInvalidated(tab);
-    else if ("ListingUpdated" in message.payload) {
-      onInvalidated(tab, message.payload.ListingUpdated.generation);
-    } else onInvalidated(tab);
+    else onInvalidated(tab);
   });
 }
 
@@ -322,12 +279,11 @@ export async function onListingInvalidated(
  * remains recoverable.
  */
 export async function onJobUpdated(
-  onInvalidated: (job: number, generation?: number) => void,
+  onInvalidated: (job: number) => void,
 ): Promise<UnlistenFn> {
   return listen<CoreEvent>(CHANNEL, (message) => {
-    if ("JobUpdated" in message.payload) {
-      onInvalidated(message.payload.JobUpdated.job, message.payload.JobUpdated.generation);
-    }
+    const job = affectedJob(message.payload);
+    if (job !== null) onInvalidated(job);
   });
 }
 

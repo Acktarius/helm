@@ -577,18 +577,7 @@ export interface FindController {
    * Triggers an immediate single-flight refresh (or one trailing refresh if a
    * read is already in flight) instead of waiting for the fallback poll timer.
    */
-  onFindUpdated: (session: number, generation: number) => void;
-  /**
-   * Apply a desktop-pushed first-screen find snapshot (`helm://find-snapshot`)
-   * synchronously without extra IPC round-trips when it matches the active
-   * session at offset 0. Missing or out-of-range pushes fall back to queries.
-   */
-  onFindSnapshot: (snapshot: {
-    session: number;
-    generation: number;
-    status: FindStatus;
-    results: FindResultsPage;
-  }) => void;
+  onFindUpdated: (session: number) => void;
   /** Dispatch `find.cancel` and stop polling. */
   cancel: () => Promise<void>;
   /**
@@ -2458,11 +2447,11 @@ export function createFindController(deps: {
   let backgroundFailures = 0;
   let dialogMemory: FindDialogMemory = { page: "search", view: "criteria", scrollTop: 0 };
   let fetchGeneration = 0;
-  let fetchInFlight = false;
+  /** The generation of the window being read, 0 for none. */
+  let fetching = 0;
   let fetchQueued = false;
   let statusInFlight = false;
   let statusQueued = false;
-  let lastPushedFind: { session: number; generation: number } | null = null;
   let rootGeneration = 0;
   const rootPreviews = new Map<string, FindRootPathPreview>();
   const rootReads = new Map<string, Promise<void>>();
@@ -2749,7 +2738,7 @@ export function createFindController(deps: {
     opts: { fromPoll?: boolean; pinned?: boolean } = {},
   ): Promise<void> {
     const gen = ++fetchGeneration;
-    fetchInFlight = true;
+    fetching = gen;
     fetchQueued = false;
     if (!opts.fromPoll) {
       commit({
@@ -2886,7 +2875,7 @@ export function createFindController(deps: {
       });
     } finally {
       if (gen === fetchGeneration) {
-        fetchInFlight = false;
+        fetching = 0;
         if (fetchQueued) {
           fetchQueued = false;
           if (state.open && !state.complete) {
@@ -2897,57 +2886,14 @@ export function createFindController(deps: {
     }
   }
 
-  function onFindSnapshot(snapshot: {
-    session: number;
-    generation: number;
-    status: FindStatus;
-    results: FindResultsPage;
-  }): void {
-    if (state.complete && state.session === snapshot.session) return;
-    if (state.session != null && state.session !== snapshot.session) return;
-    if (state.session == null && !state.loading) return;
-    if (
-      lastPushedFind != null
-      && lastPushedFind.session === snapshot.session
-      && snapshot.generation < lastPushedFind.generation
-    ) {
-      return;
-    }
-    if (state.open) {
-      if (state.offset !== 0) return;
-      if (snapshot.results.hits.length > FIND_WINDOW_LEN) return;
-      fetchGeneration += 1;
-      fetchInFlight = false;
-      fetchQueued = false;
-      const next = applyFindPage(snapshot.status, snapshot.results, state);
-      const willPoll = !next.complete && next.open;
-      lastPushedFind = { session: snapshot.session, generation: snapshot.generation };
-      commit({ ...next, polling: willPoll });
-      if (!willPoll) {
-        stopPolling();
-      } else if (timer == null) {
-        beginPolling(pollMs);
-      }
-    } else if (hiddenWatch && state.session === snapshot.session) {
-      lastPushedFind = { session: snapshot.session, generation: snapshot.generation };
-      backgroundFailures = 0;
-      commit(applyFindStatus(snapshot.status, state));
-      if (state.complete) stopBackground();
-    }
-  }
-
-  function onFindUpdated(session: number, generation: number): void {
-    if (
-      lastPushedFind != null
-      && lastPushedFind.session === session
-      && lastPushedFind.generation >= generation
-    ) {
-      return;
-    }
+  function onFindUpdated(session: number): void {
+    // Nothing of a search is on screen yet, or it is still being started: the
+    // first read follows anyway.
+    if (state.session == null && fetching !== fetchGeneration) return;
     if (state.complete && state.session === session) return;
     if (state.session != null && state.session !== session) return;
     if (state.open) {
-      if (fetchInFlight) {
+      if (fetching === fetchGeneration) {
         fetchQueued = true;
       } else {
         if (timer != null) {
@@ -3006,9 +2952,7 @@ export function createFindController(deps: {
     if (expectations.length > 0) built.args.alias_expectations = expectations;
     if (await dispatchStart(built.args)) {
       submittedDraft = draft;
-      if (!state.complete) {
-        await fetchWindow(0);
-      }
+      await fetchWindow(0);
     }
   }
 
@@ -3066,7 +3010,6 @@ export function createFindController(deps: {
     stopPolling();
     stopBackground();
     fetchGeneration += 1;
-    lastPushedFind = null;
     for (const text of rootTexts()) {
       const preview = rootPreviews.get(text);
       if (preview?.aliasFailure || (preview?.resolution && preview.destination?.availability.kind !== "available")) rootPreviews.delete(text);
@@ -3772,7 +3715,6 @@ export function createFindController(deps: {
     hidePreview,
     stopPolling,
     onFindUpdated,
-    onFindSnapshot,
     cancel,
     discard,
     setCursor,
