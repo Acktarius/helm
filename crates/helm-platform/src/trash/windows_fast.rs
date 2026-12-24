@@ -52,8 +52,8 @@ use super::super::inventory::{
     TrashRestoreOutcome, TrashRestoreTarget,
 };
 use super::super::restore::{
-    create_missing_parents_under_existing_ancestor, TrashPurgeError, TrashReceipt,
-    TrashRestoreError, WindowsTrashReceipt,
+    create_missing_parents_under_existing_ancestor, RecreatedParentsGuard, TrashPurgeError,
+    TrashReceipt, TrashRestoreError, WindowsTrashReceipt,
 };
 use super::super::TrashMoveOutcome;
 use super::{
@@ -210,9 +210,16 @@ pub(super) fn read_recycle_item_from_disk(r_parsing_name: &OsStr) -> Option<Tras
 
 /// The row for an `$R` item whose kind is already known, from its `$I` record.
 fn read_recycle_record(r_path: &Path, kind: TrashItemKind) -> Option<TrashInventoryItem> {
+    read_record_from(&File::open(companion_i_path(r_path)?).ok()?, r_path, kind)
+}
+
+fn read_record_from(
+    mut file: &File,
+    r_path: &Path,
+    kind: TrashItemKind,
+) -> Option<TrashInventoryItem> {
     // A record is some 100-600 bytes: one read, without asking for the size.
     let mut record = [0u8; 4096];
-    let mut file = File::open(companion_i_path(r_path)?).ok()?;
     let len = file.read(&mut record).ok()?;
     let meta = if len < record.len() {
         parse_dollar_i_bytes(&record[..len])?
@@ -1634,33 +1641,64 @@ fn checked_restore_row(
     parsing_name: &OsStr,
     item_ref: &TrashItemRef,
 ) -> Option<Result<TrashInventoryItem, TrashRestoreError>> {
-    let missing = || TrashRestoreError::MissingOrSpent {
-        path: item_ref
-            .proof
-            .display_original_path()
-            .unwrap_or_else(|| item_ref.proof.display_name()),
-    };
     let Some(row) = read_recycle_item_from_disk(parsing_name) else {
         let payload = Path::new(parsing_name);
         let info = companion_i_path(payload)?;
         if (fs::symlink_metadata(payload).is_err() || fs::symlink_metadata(info).is_err())
             && payload.parent().is_some_and(|parent| parent.is_dir())
         {
-            return Some(Err(missing()));
+            return Some(Err(missing_restore_item(item_ref)));
         }
         return None;
     };
+    Some(check_receipt(row, item_ref))
+}
+
+fn missing_restore_item(item_ref: &TrashItemRef) -> TrashRestoreError {
+    TrashRestoreError::MissingOrSpent {
+        path: item_ref
+            .proof
+            .display_original_path()
+            .unwrap_or_else(|| item_ref.proof.display_name()),
+    }
+}
+
+fn check_receipt(
+    row: TrashInventoryItem,
+    item_ref: &TrashItemRef,
+) -> Result<TrashInventoryItem, TrashRestoreError> {
     let proof = TrashIdentityProof::from_native(
         &row.native_name,
         row.original_path.as_deref(),
         row.deleted_at_secs,
         row.raw_deleted_at.clone(),
     );
-    Some(if proof.matches(&item_ref.proof) {
+    if proof.matches(&item_ref.proof) {
         Ok(row)
     } else {
-        Err(missing())
-    })
+        Err(missing_restore_item(item_ref))
+    }
+}
+
+/// Keep both verified entries open until the rename and sidecar deletion.
+/// Leave other kinds, busy files and unusual records to the normal path.
+struct RestorePair {
+    payload: File,
+    info: File,
+    row: TrashInventoryItem,
+}
+
+fn lock_restore_pair(r_path: &Path, i_path: &Path) -> Option<RestorePair> {
+    let ordinary = |path: &Path| {
+        let file = crate::locked_file::open_for_delete(path).ok()?;
+        let meta = file.metadata().ok()?;
+        (meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+            .then_some(file)
+    };
+    let payload = ordinary(r_path)?;
+    let info = ordinary(i_path)?;
+    let row = read_record_from(&info, r_path, TrashItemKind::File)?;
+    Some(RestorePair { payload, info, row })
 }
 
 /// Fast direct validation of a Windows Recycle Bin item from `$I`/`$R` on disk.
@@ -1702,7 +1740,13 @@ pub(super) fn try_fast_restore(
 ) -> Option<Result<TrashRestoreOutcome, TrashRestoreError>> {
     let r_path = Path::new(parsing_name);
     let i_path = companion_i_path(r_path)?;
-    let row = match checked_restore_row(parsing_name, item_ref)? {
+    let (checked, pair) = match lock_restore_pair(r_path, &i_path) {
+        Some(RestorePair { payload, info, row }) => {
+            (check_receipt(row, item_ref), Some((payload, info)))
+        }
+        None => (checked_restore_row(parsing_name, item_ref)?, None),
+    };
+    let row = match checked {
         Ok(row) => row,
         Err(error) => return Some(Err(error)),
     };
@@ -1735,15 +1779,31 @@ pub(super) fn try_fast_restore(
         }
     }
 
-    let recreated_parents =
-        match create_missing_parents_under_existing_ancestor(&dest_parent, &target_display) {
-            Ok(parents) => parents,
-            Err(err) => return Some(Err(err)),
-        };
-
-    match crate::rename_no_replace(r_path, &target_path) {
+    // A successful no-replace rename proves the parent exists. Only walk
+    // and possibly recreate parents after a failed attempt.
+    let rename = || match &pair {
+        Some((payload, _)) => crate::rename_open_handle_no_replace(payload, &target_path),
+        None => crate::rename_no_replace(r_path, &target_path),
+    };
+    let (recreated_parents, renamed) = match rename() {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let parents =
+                match create_missing_parents_under_existing_ancestor(&dest_parent, &target_display)
+                {
+                    Ok(parents) => parents,
+                    Err(err) => return Some(Err(err)),
+                };
+            (parents, rename())
+        }
+        result => (RecreatedParentsGuard::empty(), result),
+    };
+    match renamed {
         Ok(()) => {
-            let _ = fs::remove_file(&i_path);
+            if let Some((_, info)) = pair {
+                let _ = crate::locked_file::delete_open(info);
+            } else {
+                let _ = fs::remove_file(&i_path);
+            }
             if let Some(rb_dir) = r_path.parent() {
                 notify_shell_dir_updated(rb_dir);
             }
@@ -2059,6 +2119,60 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_holds_the_verified_pair_and_recreates_only_missing_parents() {
+        let dir = tempfile::tempdir().expect("root");
+        let payload = dir.path().join("$R123456.txt");
+        let info = dir.path().join("$I123456.txt");
+        let parent = dir.path().join("gone");
+        let dest = parent.join("file.txt");
+        let record = |ticks| encode_dollar_i_v2(dest.as_os_str(), 1, ticks);
+        fs::write(&payload, b"x").expect("payload");
+        fs::write(&info, record(134_421_860_545_460_000)).expect("record");
+        let pair = lock_restore_pair(&payload, &info).expect("pair");
+        let item = pair.row.to_ref();
+        for path in [&payload, &info] {
+            assert!(fs::write(path, b"changed").is_err());
+            assert!(fs::remove_file(path).is_err());
+        }
+        drop(pair);
+        let restore = || {
+            try_fast_restore(
+                payload.as_os_str(),
+                &item,
+                &TrashRestoreTarget::OriginalPath,
+            )
+            .expect("local")
+        };
+        fs::write(&info, record(134_421_860_645_460_000)).expect("new receipt");
+        assert!(matches!(
+            restore(),
+            Err(TrashRestoreError::MissingOrSpent { .. })
+        ));
+        assert!(!parent.exists());
+        fs::write(&info, record(134_421_860_545_460_000)).expect("old receipt");
+        let outcome = restore().expect("restore");
+        assert_eq!(outcome.recreated_parents, vec![parent]);
+        assert_eq!(fs::read(&dest).expect("restored"), b"x");
+        assert!(!payload.exists() && !info.exists());
+
+        fs::write(&payload, b"y").expect("new payload");
+        fs::write(&info, record(134_421_860_545_460_000)).expect("new record");
+        assert!(matches!(
+            restore(),
+            Err(TrashRestoreError::Collision { .. })
+        ));
+        assert_eq!(fs::read(&dest).expect("still there"), b"x");
+        assert_eq!(fs::read(&payload).expect("unchanged"), b"y");
+        assert!(info.exists());
+        fs::remove_file(&dest).expect("vacate");
+        assert!(restore()
+            .expect("second restore")
+            .recreated_parents
+            .is_empty());
+        assert_eq!(fs::read(&dest).expect("second payload"), b"y");
+    }
 
     #[test]
     fn restore_reads_the_pair_and_refuses_a_changed_or_missing_record() {
