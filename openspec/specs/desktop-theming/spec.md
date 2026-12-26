@@ -97,10 +97,10 @@ in the window SHALL persist through the same settings store any other surface re
 - **THEN** it is applied by setting the root theme attribute, not by injecting per-component colours
 
 ### Requirement: Identity icon set — Phosphor regular
-Desktop Settings SHALL offer independent file and toolbar choices of Outline (default), Linea, Offset, Prism, Solid and System. System toolbar artwork and secondary interface glyphs SHALL use licensed Phosphor regular. Artwork SHALL use shared components and theme-aware colors. The user SHALL be able to preview, apply and reset preferences including folder color and native application icons. Core SHALL validate and persist preferences and expose them through CLI JSON and dry runs.
+Desktop Settings SHALL offer independent file and toolbar choices of Outline, Linea, Offset, Prism, Solid and System. New profiles SHALL start with System files on Windows and Outline files elsewhere, with an Outline toolbar on every platform. System toolbar artwork and secondary interface glyphs SHALL use licensed Phosphor regular. Artwork SHALL use shared components and theme-aware colors. The user SHALL be able to preview, apply and reset preferences including folder color and native application icons. Core SHALL validate and persist preferences and expose them through CLI JSON and dry runs.
 
 #### Scenario: Existing profile
-- **WHEN** no icon preferences are present
+- **WHEN** a settings file exists without icon preferences
 - **THEN** both choices are Outline and native application icons are enabled
 
 #### Scenario: Independent choices
@@ -116,8 +116,8 @@ Desktop Settings SHALL offer independent file and toolbar choices of Outline (de
 - **THEN** the preview shows those paths with Outline for missing roles, and invalid or active content cannot be saved
 
 #### Scenario: Rows render Phosphor entry glyphs
-- **WHEN** System artwork is pending or unavailable for a directory, file or symlink row
-- **THEN** the row renders its appropriate bundled/generic glyph inside the configured clamped icon box without blocking listing.
+- **WHEN** System artwork is pending or unavailable for a directory or file row
+- **THEN** the row renders that entry's Outline artwork, and a symlink row its Phosphor link glyph, inside the configured clamped icon box without blocking listing
 
 #### Scenario: One set everywhere
 - **WHEN** frontend inline chrome glyph sources are inspected

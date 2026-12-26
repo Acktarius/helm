@@ -14,6 +14,7 @@
  * comment. `applyTheme` below is the thin DOM-touching wrapper; it is not
  * itself unit-tested for the same reason.
  */
+import { createSignal } from "solid-js";
 import type {
   CursorStyleChoice,
   DensityChoice,
@@ -189,6 +190,18 @@ export const ICON_SIZE_PX: Record<IconSizeChoice, number> = {
   large: 20,
 };
 
+const [rowIconPx, setRowIconPx] = createSignal(ICON_SIZE_PX.medium);
+const [pixelRatio, setPixelRatio] = createSignal(globalThis.devicePixelRatio || 1);
+// Changing the display scale, or moving to a monitor with another one,
+// always fires a resize in the webview.
+globalThis.addEventListener?.("resize", () => setPixelRatio(globalThis.devicePixelRatio || 1));
+
+/** Physical pixels a listing icon covers. Asking the system for exactly this
+ *  gets its small, detailed drawing instead of a large one shrunk to fit. */
+export function rowIconDevicePx(): number {
+  return Math.ceil(rowIconPx() * pixelRatio());
+}
+
 /** The `data-icon-size` attribute value to set, or `null` to remove it
  *  (the shipped medium size needs no attribute). */
 export type IconSizeAttribute = ExplicitIconSize | null;
@@ -219,6 +232,7 @@ export function iconSizeAttribute(iconSize: string): IconSizeAttribute {
  */
 export function applyIconSize(iconSize: string): void {
   const attr = iconSizeAttribute(iconSize);
+  setRowIconPx(ICON_SIZE_PX[attr ?? "medium"]);
   if (attr === null) {
     document.documentElement.removeAttribute("data-icon-size");
   } else {

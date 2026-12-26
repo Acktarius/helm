@@ -38,9 +38,13 @@ one resolution and one cache entry.
 The service SHALL report whether themed icon resolution is available on the
 running system, based on a real check rather than a compile-time assumption, and
 SHALL return an explicit "no themed icon for this type" answer distinct from a
-failure. Absence of a themed icon SHALL be ordinary operation and MUST NOT be
+failure. When the Windows shell returns only its generic unassociated-file
+placeholder, the service SHALL first look for an icon that an installed program
+registers for the extension: the extension's own class, then the programs in its
+"open with" list. That lookup SHALL use the extension alone and read icon
+resources from local drives only. Absence of a themed icon SHALL be ordinary operation and MUST NOT be
 surfaced to the user as an error. When the platform's shell returns only its
-generic unassociated-file placeholder icon for an unregistered file type, the
+generic unassociated-file placeholder icon and no program registers one, the
 service SHALL report explicit absence so callers fall back to Helm's bundled
 category artwork instead of showing a blank generic sheet.
 
@@ -60,6 +64,10 @@ category artwork instead of showing a blank generic sheet.
   unassociated-document icon
 - **THEN** the service reports explicit absence rather than returning the blank
   generic sheet, and the caller falls back to Helm's bundled artwork silently
+
+#### Scenario: The default app is gone but another program registers an icon
+- **WHEN** the shell answers `.epub` with the blank page because the chosen default app is no longer installed, and Calibre is in the extension's "open with" list with an icon
+- **THEN** the service returns Calibre's icon
 
 ### Requirement: Delivered icon data is bounded and cached per type
 Resolved icon data SHALL be bounded in retained bytes, not merely in entry count,
@@ -130,6 +138,10 @@ network storage or triggers on-demand cloud downloads.
 - **THEN** the service reports explicit absence without surfacing an error, and
   the caller keeps the per-type or bundled icon
 
+#### Scenario: A stuck shortcut does not hold back other icons
+- **WHEN** resolving a shortcut's icon waits on a target that does not answer
+- **THEN** per-type icons continue to resolve without waiting for it
+
 ### Requirement: Per-file embedded icon work is bounded, cancellable, and byte-cached
 Per-file embedded icon extraction SHALL run off the directory listing and UI
 threads inside a bounded background worker with a per-item deadline, and MUST
@@ -169,3 +181,10 @@ opaque and masked background pixels remain transparent.
 - **THEN** decoded foreground pixels have full opacity (`255`) and masked
   background pixels remain transparent (`0`), rather than decoding as an
   entirely invisible image
+
+### Requirement: Native icons match the displayed size
+On Windows, per-type and shortcut lookups SHALL use the shell's small icon whenever it is at least as large as the requested size, and the large icon otherwise. Icons read from a program or icon file SHALL be requested at the exact size.
+
+#### Scenario: A medium row at the system scale
+- **WHEN** a type icon is requested at the size of the shell's small icon
+- **THEN** the returned image has exactly that size rather than being a larger icon to shrink

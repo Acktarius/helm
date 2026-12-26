@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EmbeddedIconRequest, FileTypeArt, FileTypeRequest } from "./fileTypeIcons";
 import {
-  bundledArt,
   createFileTypeIcons,
   embeddedIconKey,
   fileTypeKey,
@@ -21,15 +20,13 @@ const windowKeys = (rows: readonly { name: string; is_dir: boolean; is_symlink: 
   ...new Set(rows.slice(0, ICON_WINDOW_LIMIT).map(fileTypeKey).filter(Boolean)),
 ];
 
-/** A catalog with both channels: bundled path data for every type, and themed
- *  images for every type except `unanswered`, which stands for a type the
- *  system icon theme has no icon for. */
+/** A catalog with images for every type except `unanswered`, which stands for
+ *  a type the system icon theme has no icon for. */
 function harness(options: {
   themed?: (requests: readonly FileTypeRequest[]) => Promise<ReadonlyMap<string, string>>;
 } = {}) {
   const jobs = new Map<number, () => void>();
   let sequence = 0;
-  const lookup = vi.fn((extension: string) => (extension === "nobundle" ? null : `bundled:${extension}`));
   const resolveThemed = vi.fn(options.themed ?? ((requests: readonly FileTypeRequest[]) =>
     Promise.resolve<ReadonlyMap<string, string>>(
       new Map(
@@ -41,7 +38,7 @@ function harness(options: {
   const publish = vi.fn();
   const icons = createFileTypeIcons({
     publish,
-    load: () => Promise.resolve({ lookup, resolveThemed }),
+    load: () => Promise.resolve({ resolveThemed }),
     schedule: (job) => { const id = ++sequence; jobs.set(id, job); return () => { jobs.delete(id); }; },
   });
   const settle = async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); };
@@ -54,21 +51,12 @@ function harness(options: {
   const requestedKeys = () => resolveThemed.mock.calls.flatMap(([requests]) => requests.map((r) => r.key));
   const requestedNames = () => resolveThemed.mock.calls.flatMap(([requests]) => requests.map((r) => r.name));
   const published = () => publish.mock.lastCall![0] as ReadonlyMap<string, FileTypeArt>;
-  return { icons, jobs, lookup, resolveThemed, publish, tick, drain, settle, requestedKeys, requestedNames, published };
+  return { icons, jobs, resolveThemed, publish, tick, drain, settle, requestedKeys, requestedNames, published };
 }
 
 describe("file type artwork arms", () => {
-  it("tells bundled path data apart from a themed image, and leaves neither arm empty", () => {
-    expect(bundledArt("M10 10H20")).toBe("M10 10H20");
-    expect(themedArt("M10 10H20")).toBeUndefined();
-
-    const themed: FileTypeArt = { src: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" };
-    expect(themedArt(themed)).toBe("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=");
-    expect(bundledArt(themed)).toBeUndefined();
-
-    // Nothing resolved yet: both arms are absent, which is what sends the row
-    // to its generic glyph rather than to an empty cell.
-    expect(bundledArt(undefined)).toBeUndefined();
+  it("has no image until the system supplies one, which sends the row to Helm's artwork", () => {
+    expect(themedArt({ src: "data:image/png;base64,QQ==" })).toBe("data:image/png;base64,QQ==");
     expect(themedArt(undefined)).toBeUndefined();
   });
 
@@ -95,7 +83,7 @@ describe("file type artwork arms", () => {
 });
 
 describe("themed file type icons", () => {
-  it("enriches bundled artwork with the theme's image, one request per distinct type, named by its first row", async () => {
+  it("supplies the theme's image, one request per distinct type, named by its first row", async () => {
     const h = harness();
     const rows = [file("a.rs"), file("b.RS"), file("c.png"), file("README"), { ...file("dir.rs"), is_dir: true }];
     h.icons.setWindow("one", rows);
@@ -131,24 +119,35 @@ describe("themed file type icons", () => {
     expect(h.requestedKeys()).toEqual(["dat", "png", "rs"]);
   });
 
-  it("keeps bundled artwork for a type the theme has no icon for, with nothing reported as an error", async () => {
+  it("leaves a type the theme has no icon for out of the map, with nothing reported as an error", async () => {
     const h = harness();
     h.icons.setWindow("one", [file("a.unanswered"), file("b.rs")]);
     await h.drain();
     expect(h.requestedKeys()).toEqual(["unanswered", "rs"]);
-    expect(h.published().get("unanswered")).toBe("bundled:unanswered");
-    expect(h.published().get("rs")).toEqual({ src: "data:image/png;base64,b.rs" });
+    expect(h.published()).toEqual(new Map([["rs", { src: "data:image/png;base64,b.rs" }]]));
   });
 
-  it("leaves a type with neither themed nor bundled artwork out of the map entirely", async () => {
-    // Neither Helm nor the theme has a mark for this type; the row falls all
-    // the way back to the generic glyph rather than to an empty cell.
-    const bare = harness();
-    bare.lookup.mockImplementation(() => null);
-    bare.icons.setWindow("one", [file("a.unanswered")]);
-    await bare.drain();
-    expect(bare.published().has("unanswered")).toBe(false);
-    expect(bare.published().size).toBe(0);
+  it("asks again at the new size, and never shows an image drawn for the old one", async () => {
+    const answers: ((art: ReadonlyMap<string, string>) => void)[] = [];
+    const h = harness({ themed: () => new Promise((yes) => { answers.push(yes); }) });
+    const rows = [file("a.rs")];
+    h.icons.setWindow("one", rows, undefined, true, 16);
+    await h.drain();
+    // The display scale changes while the first answer is still on its way.
+    h.icons.setWindow("one", rows, undefined, true, 24);
+    answers[0]!(new Map([["rs", "at 16"]]));
+    await h.settle();
+    await h.drain();
+    expect(h.published().size).toBe(0);
+    answers[1]!(new Map([["rs", "at 24"]]));
+    await h.settle();
+    expect(h.resolveThemed.mock.calls.map((call) => (call as unknown[])[1])).toEqual([16, 24]);
+    expect(themedArt(h.published().get("rs"))).toBe("at 24");
+    // The same size again reuses the answer.
+    h.icons.setWindow("two", rows, undefined, true, 24);
+    await h.drain();
+    expect(h.resolveThemed).toHaveBeenCalledTimes(2);
+    expect(themedArt(h.published().get("rs"))).toBe("at 24");
   });
 
   it("asks the theme once per distinct type however many rows share it", async () => {
@@ -204,16 +203,16 @@ describe("themed file type icons", () => {
     expect(h.jobs.size).toBe(0);
   });
 
-  it("treats an unavailable theme as ordinary: rows keep bundled artwork and the type is never re-asked", async () => {
+  it("treats an unavailable theme as ordinary: rows keep Helm's artwork and the type is never re-asked", async () => {
     const h = harness({ themed: () => Promise.reject(new Error("themed icons are unavailable: no icon theme")) });
     h.icons.setWindow("one", [file("a.rs")]);
     await h.drain();
     expect(h.resolveThemed).toHaveBeenCalledTimes(1);
-    expect(h.published()).toEqual(new Map<string, FileTypeArt>([["rs", "bundled:rs"]]));
+    expect(h.published()).toEqual(new Map());
     h.icons.setWindow("two", [file("a.rs"), file("b.rs")]);
     await h.drain();
     expect(h.resolveThemed).toHaveBeenCalledTimes(1);
-    expect(h.published()).toEqual(new Map<string, FileTypeArt>([["rs", "bundled:rs"]]));
+    expect(h.published()).toEqual(new Map());
   });
 
   it("does not ask the theme at all when the catalog has no themed channel", async () => {
@@ -222,7 +221,7 @@ describe("themed file type icons", () => {
     const publish = vi.fn();
     const icons = createFileTypeIcons({
       publish,
-      load: () => Promise.resolve({ lookup: (extension: string) => `bundled:${extension}` }),
+      load: () => Promise.resolve({}),
       schedule: (job) => { const id = ++sequence; jobs.set(id, job); return () => { jobs.delete(id); }; },
     });
     icons.setWindow("one", [file("a.rs")]);
@@ -232,7 +231,7 @@ describe("themed file type icons", () => {
       next[1]();
       for (let i = 0; i < 4; i++) await Promise.resolve();
     }
-    expect(publish).toHaveBeenLastCalledWith(new Map([["rs", "bundled:rs"]]));
+    expect(publish).toHaveBeenLastCalledWith(new Map());
   });
 });
 
@@ -248,7 +247,7 @@ describe("pane icon retained-byte regression", () => {
     await h.drain();
     for (const [published] of h.publish.mock.calls) {
       const bytes = [...(published as ReadonlyMap<string, FileTypeArt>)].reduce((sum, [key, value]) =>
-        sum + 64 + 2 * (key.length + (typeof value === "string" ? value.length : value.src.length)), 0);
+        sum + 64 + 2 * (key.length + value.src.length), 0);
       expect(bytes).toBeLessThanOrEqual(2 * 1024 * 1024);
     }
     expect(themedArt(h.published().get("type23"))).toBe(payloads.get("type23"));
@@ -263,7 +262,7 @@ describe("pane icon retained-byte regression", () => {
 
 
 describe("directory and extensionless icon wiring", () => {
-  it("coalesces ordinary folders, preserves suffixless names, and leaves symlinks bundled", async () => {
+  it("coalesces ordinary folders, preserves suffixless names, and leaves symlinks out", async () => {
     const h = harness();
     const folders = Array.from({ length: 100 }, (_, i) => ({ ...file(`folder${i}.rs`), is_dir: true }));
     h.icons.setWindow("kinds", [...folders, file("README"), file("Makefile"), file(".profile"),
@@ -318,7 +317,6 @@ describe("embedded per-file icon scheduling", () => {
     const icons = createFileTypeIcons({
       publish,
       load: () => Promise.resolve({
-        lookup: (ext) => `bundled:${ext}`,
         resolveThemed: (reqs) => Promise.resolve(new Map(reqs.map((r) => [r.key, `data:image/png;base64,TYPE:${r.key}`]))),
         resolveEmbedded,
       }),
@@ -367,7 +365,7 @@ describe("embedded per-file icon scheduling", () => {
     let seq = 0;
     const icons = createFileTypeIcons({
       publish: vi.fn(),
-      load: () => Promise.resolve({ lookup: () => null, resolveEmbedded }),
+      load: () => Promise.resolve({ resolveEmbedded }),
       schedule: (job) => { const id = ++seq; jobs.set(id, job); return () => { jobs.delete(id); }; },
     });
     icons.setWindow("remote", [{ name: "app.exe", is_dir: false, is_symlink: false, size: 1, mtime: 1 }]);

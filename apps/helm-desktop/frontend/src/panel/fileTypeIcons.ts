@@ -27,28 +27,13 @@ export interface EmbeddedWindowContext {
 }
 
 /**
- * A themed image from the system icon theme, as a self-describing `data:` URL.
- *
- * Deliberately a wrapper rather than a bare string: it has to be told apart
- * from bundled artwork without inspecting the string's contents.
+ * An image the system supplied for a type or a file, as a self-describing
+ * `data:` URL. It carries its own colours and cannot recolour with the row.
+ * A row without one draws Helm's own `FileArtwork`.
  */
-export interface ThemedFileTypeArt {
+export interface FileTypeArt {
   readonly src: string;
 }
-
-/**
- * Artwork for one file type. Two arms, because there are two genuinely
- * different sources:
- *
- * - a `string` is Helm's own bundled SVG **path data**, drawn inside the
- *   generic file outline in `currentColor`, so it recolours with the row;
- * - a {@link ThemedFileTypeArt} is a whole image the system icon theme
- *   supplied, which carries its own colours and cannot recolour.
- *
- * The bundled arm is the path data itself so every existing caller keeps the
- * value it already received.
- */
-export type FileTypeArt = string | ThemedFileTypeArt;
 
 /**
  * One type to resolve against the system icon theme: the key rows are keyed
@@ -63,12 +48,11 @@ export interface FileTypeRequest {
 }
 
 type Catalog = {
-  lookup: (extension: string) => string | null;
   /**
-   * Themed artwork for a bounded batch, keyed by request key. Optional: a
-   * catalog without it is bundled-only, and every row keeps Helm's artwork.
+   * System artwork for a bounded batch, keyed by request key. Optional: without
+   * it every row keeps Helm's artwork.
    */
-  resolveThemed?: (requests: readonly FileTypeRequest[]) => Promise<ReadonlyMap<string, string>>;
+  resolveThemed?: (requests: readonly FileTypeRequest[], sizePx?: number) => Promise<ReadonlyMap<string, string>>;
   /**
    * Per-file embedded artwork for a bounded batch of visible allowlisted local
    * rows. Optional: a catalog without it stays per-type only.
@@ -77,6 +61,7 @@ type Catalog = {
     tab: number,
     generation: number,
     requests: readonly EmbeddedIconRequest[],
+    sizePx?: number,
   ) => Promise<ReadonlyMap<string, string>>;
 };
 
@@ -100,14 +85,9 @@ export function fileTypeKey(row: IconRow): string {
   return extension || `/name/${row.name}`;
 }
 
-/** The themed image in `art`, or `undefined` when there is none. */
+/** The image in `art`, or `undefined` when there is none. */
 export function themedArt(art: FileTypeArt | undefined): string | undefined {
-  return typeof art === "object" ? art.src : undefined;
-}
-
-/** The bundled path data in `art`, or `undefined` when there is none. */
-export function bundledArt(art: FileTypeArt | undefined): string | undefined {
-  return typeof art === "string" ? art : undefined;
+  return art?.src;
 }
 
 /**
@@ -120,7 +100,7 @@ export function bundledArt(art: FileTypeArt | undefined): string | undefined {
  * browser, fails silently, and would leave that one row with an *empty* icon
  * cell: the single state in which "no row is ever without an icon" breaks.
  * Answering `undefined` sends the row back down `EntryIcon`'s fallback chain
- * to the bundled artwork, which is the same place a type with no themed icon
+ * to Helm's artwork, which is the same place a type with no themed icon
  * at all ends up.
  *
  * Compared by value rather than with a boolean flag because pane rows are
@@ -146,12 +126,9 @@ export function createFileTypeIcons(options: {
     const timer = setTimeout(job, 0);
     return () => clearTimeout(timer);
   });
-  // One entry per type: the bundled path data (`null` when Helm has no mark
-  // for the type) and, once the theme has answered, its image (`null` when the
-  // theme had none, or could not be asked). `undefined` means "not asked yet".
-  const cache = new IconDataCache<{ path: string | null; themed?: string | null }>(
-    ICON_CACHE_LIMIT, entry => iconStringBytes(entry.path) + iconStringBytes(entry.themed),
-  );
+  // One entry per type: the system's image, or `null` when it has none or could
+  // not be asked. Absent means "not asked yet".
+  const cache = new IconDataCache<string | null>(ICON_CACHE_LIMIT, iconStringBytes);
   // Separate byte-bounded cache for per-file embedded icons so executable-heavy
   // folders cannot evict ordinary per-type artwork.
   const embeddedCache = new IconDataCache<string | null>(EMBEDDED_ICON_CACHE_LIMIT, iconStringBytes);
@@ -161,35 +138,32 @@ export function createFileTypeIcons(options: {
   let disposed = false;
   let scope: string | undefined;
   let revision = 0;
+  // Pixels every cached image was drawn for; undefined means the catalog's own.
+  let sizePx: number | undefined;
   let requests: FileTypeRequest[] = [];
   let offset = 0;
   let embeddedContext: EmbeddedWindowContext | undefined;
   let embeddedRequests: EmbeddedIconRequest[] = [];
   let embeddedOffset = 0;
-  const art = new IconDataCache<FileTypeArt>(ICON_WINDOW_LIMIT, value =>
-    iconStringBytes(typeof value === "string" ? value : value.src));
-  const embeddedArt = new IconDataCache<FileTypeArt>(ICON_WINDOW_LIMIT, value =>
-    iconStringBytes(typeof value === "string" ? value : value.src));
+  const art = new IconDataCache<FileTypeArt>(ICON_WINDOW_LIMIT, value => iconStringBytes(value.src));
+  const embeddedArt = new IconDataCache<FileTypeArt>(ICON_WINDOW_LIMIT, value => iconStringBytes(value.src));
   let cancel: (() => void) | undefined;
   // Separate in-flight guards so a slow embedded extraction in a departed
   // folder can never hold back per-type themed icons in the new folder.
   let delivering = false;
   let deliveringEmbedded = false;
 
-  function remember(key: string, entry: { path: string | null; themed?: string | null }): void {
-    if (!cache.set(key, entry)) cache.set(key, { path: entry.path, themed: null });
+  function remember(key: string, src: string | null): void {
+    if (!cache.set(key, src)) cache.set(key, null);
   }
 
   function rememberEmbedded(cacheKey: string, src: string | null): void {
     if (!embeddedCache.set(cacheKey, src)) embeddedCache.set(cacheKey, null);
   }
 
-  /** The best artwork known for `key` right now: themed beats bundled. */
   function place(key: string): void {
-    const entry = cache.get(key);
-    if (entry === undefined) return;
-    if (entry.themed) art.set(key, { src: entry.themed });
-    else if (entry.path) art.set(key, entry.path);
+    const src = cache.get(key);
+    if (src) art.set(key, { src });
   }
 
   function placeEmbedded(request: EmbeddedIconRequest): void {
@@ -234,52 +208,42 @@ export function createFileTypeIcons(options: {
         const end = Math.min(offset + ICON_BATCH_SIZE, requests.length);
         const batch = requests.slice(offset, end);
         offset = end;
-        for (const request of batch) {
-          if (!cache.has(request.key)) remember(request.key, { path: catalog.lookup(request.key) });
-          place(request.key);
-        }
-        publishAll();
-        // Bundled artwork is on screen now; the theme is asked for the same
-        // batch and upgrades those rows when it answers.
-        const wanted = batch.filter((request) => cache.get(request.key)?.themed === undefined);
+        // Resident types were placed with the window. Rows whose type is asked
+        // for here show Helm's own artwork until the answer arrives.
+        const wanted = batch.filter((request) => !cache.has(request.key));
         const resolveThemed = catalog.resolveThemed;
         if (!resolveThemed || wanted.length === 0) {
+          for (const request of batch) place(request.key);
+          publishAll();
           enqueue();
           return;
         }
         delivering = true;
+        const askedPx = sizePx;
         // Whatever the theme answers is remembered, because the answer is true
         // of the type whether or not this pane still shows it. Only *publishing*
         // is revision-gated: a delivery that lands after navigation must not
         // repaint the window that replaced it. Both settlements release the
         // in-flight slot and re-enter `enqueue`, so a navigation that happened
         // mid-delivery resumes here rather than waiting for another window.
-        void resolveThemed(wanted).then((themed) => {
+        void resolveThemed(wanted, askedPx).then((themed) => {
           delivering = false;
           if (disposed) return;
-          for (const request of wanted) {
-            // Earlier large answers may evict a later request's placeholder.
-            // Rebuild its small bundled path so that answer is still admitted.
-            remember(request.key, {
-              path: catalog?.lookup(request.key) ?? null,
-              themed: themed.get(request.key) ?? null,
-            });
-          }
+          if (askedPx !== sizePx) return enqueue();
+          for (const request of wanted) remember(request.key, themed.get(request.key) ?? null);
           if (requestedRevision === revision) {
-            for (const request of wanted) place(request.key);
+            for (const request of batch) place(request.key);
             publishAll();
           }
           enqueue();
         }, () => {
           delivering = false;
           if (disposed) return;
+          if (askedPx !== sizePx) return enqueue();
           // A theme Helm could not ask is ordinary operation, not an error the
-          // user is told about: every row keeps its bundled artwork, and the
-          // absence is reused while its cache entry remains resident.
-          for (const request of wanted) {
-            const entry = cache.get(request.key);
-            if (entry) remember(request.key, { ...entry, themed: null });
-          }
+          // user is told about: rows keep Helm's artwork, and the absence is
+          // reused while its cache entry remains resident.
+          for (const request of wanted) remember(request.key, null);
           enqueue();
         });
         return;
@@ -298,9 +262,11 @@ export function createFileTypeIcons(options: {
           return;
         }
         deliveringEmbedded = true;
-        void resolveEmbedded(ctx.tab, ctx.generation, wanted).then((resolved) => {
+        const askedPx = sizePx;
+        void resolveEmbedded(ctx.tab, ctx.generation, wanted, askedPx).then((resolved) => {
           deliveringEmbedded = false;
           if (disposed) return;
+          if (askedPx !== sizePx) return enqueue();
           for (const request of wanted) {
             rememberEmbedded(request.cacheKey, resolved.get(request.key) ?? null);
           }
@@ -318,6 +284,7 @@ export function createFileTypeIcons(options: {
         }, () => {
           deliveringEmbedded = false;
           if (disposed) return;
+          if (askedPx !== sizePx) return enqueue();
           for (const request of wanted) rememberEmbedded(request.cacheKey, null);
           enqueue();
         });
@@ -326,8 +293,15 @@ export function createFileTypeIcons(options: {
   }
 
   return {
-    setWindow(nextScope: string, rows: readonly IconRow[], nextEmbedded?: EmbeddedWindowContext, systemTypes = true): void {
+    setWindow(nextScope: string, rows: readonly IconRow[], nextEmbedded?: EmbeddedWindowContext, systemTypes = true, nextSizePx?: number): void {
       if (disposed) return;
+      if (nextSizePx !== sizePx) {
+        // Images drawn for the old size would be shrunk or stretched.
+        sizePx = nextSizePx;
+        scope = undefined;
+        cache.clear();
+        embeddedCache.clear();
+      }
       const visible = rows.slice(0, ICON_WINDOW_LIMIT);
       const nextRequests: FileTypeRequest[] = [];
       const seen = new Set<string>();

@@ -24,6 +24,8 @@ use std::{
 };
 
 pub mod embedded;
+#[cfg(any(target_os = "windows", test))]
+mod registered;
 
 #[cfg(any(target_os = "linux", test))]
 mod freedesktop;
@@ -39,6 +41,12 @@ pub const DIRECTORY_TYPE: &str = "inode/directory";
 
 /// The content type for a name that carries no usable extension.
 pub const UNKNOWN_TYPE: &str = "application/octet-stream";
+
+/// Whether system type icons are what a new user of this platform expects.
+///
+/// Windows file managers all show the shell's icons. Other desktops vary too
+/// much by theme, so they start with Helm's own artwork.
+pub const SYSTEM_ICONS_BY_DEFAULT: bool = cfg!(target_os = "windows");
 
 /// Smallest icon Helm will ask a theme for, in pixels.
 pub const MIN_ICON_PX: u32 = 16;
@@ -1040,17 +1048,32 @@ impl Drop for ComApartmentGuard {
 }
 
 #[cfg(target_os = "windows")]
+static WINDOWS_NOASSOC_INDEX: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+
+/// The blank page's index, for callers that do not hold
+/// [`WINDOWS_SHELL_ICON_LOCK`]. The first call also initializes the shell's
+/// image list, after which lookups may overlap.
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_noassoc_icon_index() -> Option<i32> {
+    if let Some(index) = WINDOWS_NOASSOC_INDEX.get() {
+        return *index;
+    }
+    let _shell_guard = WINDOWS_SHELL_ICON_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    windows_noassoc_icon_index_locked()
+}
+
+#[cfg(target_os = "windows")]
 fn windows_noassoc_icon_index_locked() -> Option<i32> {
     use std::os::windows::ffi::OsStrExt;
-    use std::sync::OnceLock;
     use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
     use windows::Win32::UI::Shell::{
         SHGetFileInfoW, SHGetStockIconInfo, SHFILEINFOW, SHGFI_FLAGS, SHGFI_SYSICONINDEX,
         SHGFI_USEFILEATTRIBUTES, SHGSI_SYSICONINDEX, SHSTOCKICONINFO, SIID_DOCNOASSOC,
     };
 
-    static INDEX: OnceLock<Option<i32>> = OnceLock::new();
-    *INDEX.get_or_init(|| {
+    *WINDOWS_NOASSOC_INDEX.get_or_init(|| {
         let mut stock = SHSTOCKICONINFO {
             cbSize: u32::try_from(std::mem::size_of::<SHSTOCKICONINFO>()).unwrap_or(0),
             ..Default::default()
@@ -1080,16 +1103,35 @@ fn windows_noassoc_icon_index_locked() -> Option<i32> {
     })
 }
 
-/// Flags for one lookup. The shell offers two icon sizes, so the requested size
-/// picks between them.
+/// Which of the shell's two icon sizes to ask for.
+///
+/// The small one is drawn for list rows, so it is used whenever it is large
+/// enough. Shrinking the large one instead loses its detail.
 #[cfg(any(target_os = "windows", test))]
-fn windows_icon_flags(size: IconSize) -> u32 {
-    let which = if size.px() <= MIN_ICON_PX {
+pub(crate) fn windows_size_flag(size: IconSize, small_px: u32) -> u32 {
+    if size.px() <= small_px {
         windows_bits::SHGFI_SMALLICON
     } else {
         windows_bits::SHGFI_LARGEICON
-    };
-    windows_bits::SHGFI_USEFILEATTRIBUTES | windows_bits::SHGFI_ICON | which
+    }
+}
+
+/// Pixel size of the shell's small icon at the system's display scale.
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_small_icon_px() -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+    // SAFETY: no pointers; an unknown metric answers 0.
+    u32::try_from(unsafe { GetSystemMetrics(SM_CXSMICON) })
+        .unwrap_or(0)
+        .max(MIN_ICON_PX)
+}
+
+/// Flags for one lookup by type.
+#[cfg(any(target_os = "windows", test))]
+fn windows_icon_flags(size: IconSize, small_px: u32) -> u32 {
+    windows_bits::SHGFI_USEFILEATTRIBUTES
+        | windows_bits::SHGFI_ICON
+        | windows_size_flag(size, small_px)
 }
 
 /// GDI hands back BGRA; a canvas wants RGBA.
@@ -1393,8 +1435,16 @@ fn windows_resolve(content_type: &ContentType, size: IconSize) -> Result<IconAns
 /// Serialize Windows Shell per-type `SHGetFileInfoW` / `SHGetStockIconInfo`
 /// calls: the process-wide Shell system image list (`shell32.dll`) can fail
 /// concurrent first-time queries from parallel STA threads.
+///
+/// Shortcut lookups must not hold this: resolving one can wait on an
+/// unreachable target, and every other type's icon would wait with it. They
+/// use [`WINDOWS_SHORTCUT_ICON_LOCK`].
 #[cfg(target_os = "windows")]
 static WINDOWS_SHELL_ICON_LOCK: Mutex<()> = Mutex::new(());
+
+/// Serialize per-file shortcut lookups among themselves.
+#[cfg(target_os = "windows")]
+pub(crate) static WINDOWS_SHORTCUT_ICON_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(target_os = "windows")]
 fn windows_shell_icon(content_type: &ContentType, size: IconSize) -> Result<IconAnswer, IconError> {
@@ -1403,7 +1453,7 @@ fn windows_shell_icon(content_type: &ContentType, size: IconSize) -> Result<Icon
     use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 
     let _com = ComApartmentGuard::enter();
-    let _shell_guard = WINDOWS_SHELL_ICON_LOCK
+    let shell_guard = WINDOWS_SHELL_ICON_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (name, attributes) = windows_probe(content_type);
@@ -1430,7 +1480,21 @@ fn windows_shell_icon(content_type: &ContentType, size: IconSize) -> Result<Icon
                 windows_noassoc_icon_index_locked(),
             )
         {
-            return Ok(IconAnswer::None);
+            // Reading another program's icon can be slow, so let go first.
+            drop(shell_guard);
+            let registered = content_type
+                .as_str()
+                .strip_prefix("ext/")
+                .and_then(|extension| registered::icon_for_extension(extension, size));
+            return Ok(match registered {
+                Some((width, height, data)) => IconAnswer::Icon(Arc::new(ThemedIcon {
+                    content_type: content_type.clone(),
+                    icon_name: name,
+                    format: IconFormat::Rgba8 { width, height },
+                    data,
+                })),
+                None => IconAnswer::None,
+            });
         }
     }
 
@@ -1441,7 +1505,10 @@ fn windows_shell_icon(content_type: &ContentType, size: IconSize) -> Result<Icon
             windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(attributes),
             Some(&mut info),
             u32::try_from(std::mem::size_of::<SHFILEINFOW>()).unwrap_or(0),
-            windows::Win32::UI::Shell::SHGFI_FLAGS(windows_icon_flags(size)),
+            windows::Win32::UI::Shell::SHGFI_FLAGS(windows_icon_flags(
+                size,
+                windows_small_icon_px(),
+            )),
         )
     };
     if asked == 0 || info.hIcon.is_invalid() {
@@ -2287,7 +2354,7 @@ mod adapter_tests {
     #[test]
     fn the_windows_probe_never_names_a_real_file() {
         for px in [MIN_ICON_PX, 24, MAX_ICON_PX] {
-            let flags = windows_icon_flags(IconSize::clamped(px));
+            let flags = windows_icon_flags(IconSize::clamped(px), MIN_ICON_PX);
             assert_ne!(
                 flags & windows_bits::SHGFI_USEFILEATTRIBUTES,
                 0,
@@ -2300,9 +2367,18 @@ mod adapter_tests {
             );
         }
         assert_ne!(
-            windows_icon_flags(IconSize::clamped(MIN_ICON_PX)),
-            windows_icon_flags(IconSize::clamped(MAX_ICON_PX)),
+            windows_icon_flags(IconSize::clamped(MIN_ICON_PX), MIN_ICON_PX),
+            windows_icon_flags(IconSize::clamped(MAX_ICON_PX), MIN_ICON_PX),
             "size must change which icon the shell returns"
+        );
+        // At 150% scaling the small icon is 24 px and a medium row shows 24.
+        assert_eq!(
+            windows_size_flag(IconSize::clamped(24), 24),
+            windows_bits::SHGFI_SMALLICON
+        );
+        assert_eq!(
+            windows_size_flag(IconSize::clamped(30), 24),
+            windows_bits::SHGFI_LARGEICON
         );
 
         let zip = windows_probe(&ContentType::new("ext/zip"));
@@ -2489,6 +2565,44 @@ mod adapter_tests {
             matches!(txt, IconAnswer::Icon(_)),
             "registered .txt extension must still resolve to Windows themed icon, got {txt:?}"
         );
+    }
+
+    /// A row-sized request gets the shell's own small icon, not a larger one
+    /// for the webview to shrink.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_row_sized_request_gets_the_small_shell_icon() {
+        let small = windows_small_icon_px();
+        for kind in ["ext/txt", DIRECTORY_TYPE] {
+            let answer = OsFileTypeIcons::default()
+                .resolve(&ContentType::new(kind), IconSize::clamped(small))
+                .expect("the shell answers");
+            let IconAnswer::Icon(icon) = answer else {
+                panic!("{kind} has an icon");
+            };
+            assert_eq!(
+                icon.format,
+                IconFormat::Rgba8 {
+                    width: small,
+                    height: small
+                },
+                "{kind}"
+            );
+        }
+    }
+
+    /// A shortcut whose target does not answer holds the shortcut lock. Type
+    /// icons must still arrive.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_stuck_shortcut_does_not_hold_back_type_icons() {
+        let _stuck = WINDOWS_SHORTCUT_ICON_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let answer = OsFileTypeIcons::default()
+            .resolve(&ContentType::new("ext/txt"), IconSize::clamped(16))
+            .expect("type lookups do not wait for shortcuts");
+        assert!(matches!(answer, IconAnswer::Icon(_)));
     }
 
     // ---- macOS: NSWorkspace, from the type alone ---------------------------

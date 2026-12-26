@@ -382,14 +382,14 @@
       "file": "panel/fileTypeIconCatalog.ts",
       "local": "invoke",
       "command": "resolve_embedded_file_icons",
-      "line": 156,
+      "line": 157,
       "column": 32
     },
     {
       "file": "panel/fileTypeIconCatalog.ts",
       "local": "invoke",
       "command": "resolve_file_type_icons",
-      "line": 93,
+      "line": 90,
       "column": 32
     },
     {
@@ -1779,7 +1779,7 @@
       "file": "overlays/IconSettings.tsx",
       "imported": "dispatch",
       "local": "dispatch",
-      "line": 30,
+      "line": 29,
       "column": 9
     },
     {

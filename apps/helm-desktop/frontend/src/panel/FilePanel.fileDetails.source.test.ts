@@ -21,7 +21,7 @@ describe("file detail production wiring", () => {
     expect(panel).toContain("props.chromeIdentity");
     expect(panel).toContain("onCleanup(() => fileIcons.dispose())");
     expect(panel).toContain("iconPaths().get(fileTypeKey(entry().row))");
-    expect(panel).toContain("props.path ?? phosphorPaths.file");
+    expect(panel).toContain("<FileArtwork role={fileRole(fileTypeKey(props.row))} options={icons()} />");
     expect(icons).toContain('import("./fileTypeIconCatalog")');
     expect(icons).not.toMatch(/\b(query|invoke|fetch|readFile|stat)\s*\(/);
   });
