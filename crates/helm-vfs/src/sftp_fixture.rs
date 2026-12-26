@@ -30,6 +30,8 @@ use crate::{SftpConnectOptions, SftpProvider};
 
 /// Fixture SSH username.
 pub const FIXTURE_USER: &str = "helm";
+/// Signing in as this user never gets an answer, like a frozen server.
+pub const FIXTURE_SILENT_USER: &str = "helm-silent";
 /// Fixture SSH password.
 pub const FIXTURE_PASS: &str = "helm-test-pass";
 /// Passphrase of [`FixtureServer::encrypted_client_key_path`].
@@ -71,7 +73,7 @@ pub struct FixtureServer {
     posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
     /// Signals the accept loop to stop permanently — see [`Self::stop_accepting`].
     stop_accept: Arc<tokio::sync::Notify>,
-    _join: std::thread::JoinHandle<()>,
+    join: std::thread::JoinHandle<()>,
 }
 
 impl FixtureServer {
@@ -144,7 +146,7 @@ impl FixtureServer {
             clients,
             posix_modes,
             stop_accept,
-            _join: join,
+            join,
         }
     }
 
@@ -268,6 +270,11 @@ impl FixtureServer {
     /// that need a truly, permanently lost endpoint.
     pub fn stop_accepting(&self) {
         self.stop_accept.notify_one();
+        // Wait for the loop to end first: a client it accepts in the meantime
+        // would otherwise be kept open and never answered.
+        while !self.join.is_finished() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         self.clients.disconnect_all();
     }
 }
@@ -490,6 +497,9 @@ impl russh::server::Handler for FixtureSshSession {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        if user == FIXTURE_SILENT_USER {
+            std::future::pending::<()>().await;
+        }
         if user == FIXTURE_USER && password == FIXTURE_PASS {
             Ok(Auth::Accept)
         } else {

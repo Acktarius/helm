@@ -35,7 +35,7 @@ CI and `helm-cli` MUST prove connect→open→list against a **fixture** SFTP se
 Helm SHALL own a reusable SFTP connection handle (used by `SftpProvider`) that
 performs reconnect-with-backoff and re-authentication when the underlying SSH
 session is classified as disconnected. Ordinary remote status errors (not found,
-permission, already exists) MUST NOT trigger reconnect. Exhausting the backoff schedule MUST surface a typed I/O (or equivalent) failure to the caller. The existing handle SHALL remain the sole owner of retry scheduling and expose bounded observations containing attempt ID, generation, retry stage and next retry when known. Stop retrying SHALL address that attempt, cancel its pending retry and settle affected waiters with typed outcomes. UI and job observers MUST NOT start competing retry loops. Ordinary job Cancel remains job-scoped; stopping a shared connection retry SHALL disclose all affected jobs.
+permission, already exists) MUST NOT trigger reconnect. Exhausting the backoff schedule MUST surface a typed I/O (or equivalent) failure to the caller. The existing handle SHALL remain the sole owner of retry scheduling and expose bounded observations containing attempt ID, generation, retry stage and next retry when known. Stop retrying SHALL address that attempt, cancel its pending retry, including a connect that is already running, and settle affected waiters with typed outcomes. A connect or reconnect to a server that stops answering MUST fail after a bounded time instead of waiting forever. UI and job observers MUST NOT start competing retry loops. Ordinary job Cancel remains job-scoped; stopping a shared connection retry SHALL disclose all affected jobs.
 
 #### Scenario: Reconnect after session drop
 - **WHEN** the active SFTP session is dropped and a subsequent provider operation needs the session
@@ -48,6 +48,10 @@ permission, already exists) MUST NOT trigger reconnect. Exhausting the backoff s
 #### Scenario: Stop a shared retry
 - **WHEN** two provider operations wait on one retry and the user stops its attempt ID
 - **THEN** no subsequent scheduled retry starts for that attempt, both waiters settle with typed outcomes and a stale generation cannot publish success or navigation
+
+#### Scenario: Server accepts the connection and stays silent
+- **WHEN** a server accepts the connection but never answers the SSH greeting or the sign-in
+- **THEN** the connect fails with an error that says the server did not answer, and Stop during a reconnect releases every waiter without waiting for that limit
 
 ### Requirement: Fixture can disconnect active clients
 The embedded SFTP fixture SHALL expose a way to disconnect currently connected
