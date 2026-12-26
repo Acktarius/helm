@@ -34,7 +34,12 @@ fn desktop_icon_sets_round_trip_and_reject_invalid_packs() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("settings.toml");
     let shown = success(settings(&store, &["show", "--json"]));
-    assert_eq!(shown["ui"]["file_icon_set"], "outline");
+    let files = if cfg!(target_os = "windows") {
+        "system"
+    } else {
+        "outline"
+    };
+    assert_eq!(shown["ui"]["file_icon_set"], files);
     assert_eq!(shown["ui"]["toolbar_icon_set"], "outline");
     assert_eq!(shown["ui"]["native_app_icons"], true);
     for (field, input, value) in [

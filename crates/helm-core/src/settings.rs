@@ -649,7 +649,11 @@ impl Default for UiSettings {
             selection_opacity: SELECTION_OPACITY_DEFAULT,
             row_hover: true,
             row_hover_color: helm_api::RowHoverColorChoice::Subtle,
-            file_icon_set: Default::default(),
+            file_icon_set: if helm_platform::file_type_icons::SYSTEM_ICONS_BY_DEFAULT {
+                helm_api::IconSet::System
+            } else {
+                helm_api::IconSet::Outline
+            },
             toolbar_icon_set: Default::default(),
             folder_color: String::new(),
             native_app_icons: true,
@@ -2247,6 +2251,8 @@ fn parse_settings_toml(path: &Path, source: &str) -> Result<Settings, SettingsEr
         .transpose()?
         .unwrap_or_default();
 
+    // Not the default for a new profile: a file without this key belongs to
+    // someone who has only ever seen Outline, so an upgrade keeps it.
     let file_icon_set = parse_icon_set(
         "ui.file_icon_set",
         doc.ui.file_icon_set.as_deref().unwrap_or("outline"),
@@ -2838,7 +2844,44 @@ mod tests {
     fn missing_ui_section_takes_all_defaults() {
         let (_dir, store) = store_with("version = 1\n");
         let settings = store.load().expect("absent [ui] section takes defaults");
-        assert_eq!(settings, Settings::default());
+        let mut expected = Settings::default();
+        // The one exception: see `new_profiles_start_with_the_platforms_file_icons`.
+        expected.ui.file_icon_set = helm_api::IconSet::Outline;
+        assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn new_profiles_start_with_the_platforms_file_icons() {
+        use helm_api::IconSet;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::at(dir.path().join("settings.toml"));
+        let fresh = store.load().expect("a missing file loads defaults");
+        let expected = if cfg!(target_os = "windows") {
+            IconSet::System
+        } else {
+            IconSet::Outline
+        };
+        assert_eq!(fresh.ui.file_icon_set, expected);
+        assert_eq!(fresh.ui.toolbar_icon_set, IconSet::Outline);
+        store.save(&fresh).expect("save");
+        assert_eq!(store.load().expect("reload").ui.file_icon_set, expected);
+
+        // An existing file keeps what its owner has been seeing.
+        for (body, kept) in [
+            ("version = 1\n[ui]\ntheme = \"dark\"\n", IconSet::Outline),
+            (
+                "version = 1\n[ui]\nfile_icon_set = \"outline\"\n",
+                IconSet::Outline,
+            ),
+            (
+                "version = 1\n[ui]\nfile_icon_set = \"prism\"\n",
+                IconSet::Prism,
+            ),
+        ] {
+            let (_dir, store) = store_with(body);
+            assert_eq!(store.load().expect("load").ui.file_icon_set, kept, "{body}");
+        }
     }
 
     #[test]

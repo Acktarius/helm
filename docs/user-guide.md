@@ -1018,17 +1018,21 @@ as `.bashrc` keep their full names in **Name**. Sorting by Ext uses the same ord
 as **Ctrl+F4**. Tooltips and accessible row labels retain the complete filename.
 
 **Settings → Appearance → Icon sets** lets you choose separate styles for
-files and the main toolbar. Both start with **Outline**, including when
-upgrading a profile with no saved icon preferences. **Linea** uses minimal
+files and the main toolbar. On Windows, a new profile shows files with
+**System**, the same icons as Explorer. On other systems files start with
+**Outline**, and so does the toolbar everywhere. Upgrading never changes the
+icons you already see. **Linea** uses minimal
 line drawings and **Offset** adds depth with angled, layered edges. Both
 include matching toolbar icons and show the letters PDF even in small file
 rows. Choose either directly without importing a pack. **Prism** adds shaded
 color, **Solid** uses monochrome silhouettes, and **System** uses your
-computer's file associations and Helm's original toolbar symbols. The System
-set shows a bundled fallback while a native icon loads or if none is available.
+computer's file associations and Helm's original toolbar symbols. If Windows
+has no icon for a type, Helm uses one registered by an installed program, such
+as Calibre for EPUB. The matching Outline icon shows while a system icon loads
+or if there is none.
 Use the sample to compare your choices. Select **Apply icons** to update both
 panes and the toolbar, or **Cancel** to discard the preview. **Reset to
-Outline** restores the defaults when applied and keeps your imported pack.
+Outline** switches both to Outline when applied and keeps your imported pack.
 
 - **Folder color** overrides all ordinary folders. Select **Use set color**
   to restore the chosen style.

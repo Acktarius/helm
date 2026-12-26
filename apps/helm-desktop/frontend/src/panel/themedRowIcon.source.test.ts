@@ -6,21 +6,20 @@ const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf
 const catalog = readFileSync(new URL("./fileTypeIconCatalog.ts", import.meta.url), "utf8");
 
 describe("themed row icon rendering", () => {
-  it("renders the theme's image when there is one and the bundled glyph otherwise", () => {
-    // Both arms of the published artwork reach the row, and the bundled arm
-    // still ends in the generic file glyph — so no row can render empty.
+  it("renders the system's image when there is one and Helm's artwork otherwise", () => {
     expect(panel).toContain("themedArt(iconPaths().get(fileTypeKey(entry().row)))");
-    expect(panel).toContain("bundledArt(iconPaths().get(fileTypeKey(entry().row)))");
-    expect(panel).toContain("props.path ?? phosphorPaths.file");
     expect(panel).toMatch(/<img\s+class="row__icon"/);
     expect(panel).toContain('alt=""');
+    expect(panel).toContain("<FileArtwork role={fileRole(fileTypeKey(props.row))} options={icons()} />");
   });
 
-  it("admits themed folders while preserving the symlink fallback", () => {
+  it("admits themed folders while preserving the symlink glyph", () => {
     expect(panel).not.toContain("!props.row.is_dir && !props.row.is_symlink");
-    expect(panel).toContain("!props.row.is_symlink");
-    expect(panel).toContain("? phosphorPaths.symlink");
-    expect(panel).toContain("? phosphorPaths.dir");
+    expect(panel).toContain("<path d={phosphorPaths.symlink} />");
+  });
+
+  it("asks for the pixels a row icon really covers", () => {
+    expect(panel).toContain("rowIconDevicePx(),");
   });
 
   it("sizes both icon arms from one rule, so a clamp cannot cover only the themed one", () => {

@@ -9,8 +9,7 @@ import {
   applyIcons, iconDefaults, iconOptions, MAX_PACK_BYTES, parsePack, roleColors, setNames,
   type FileRole, type IconOptions,
 } from "../icons/iconSets";
-import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
-import { bundledArt, createFileTypeIcons, fileTypeKey, themedArt, type FileTypeArt } from "../panel/fileTypeIcons";
+import { createFileTypeIcons, fileTypeKey, themedArt, type FileTypeArt } from "../panel/fileTypeIcons";
 import "../styles/iconSettings.css";
 
 const builtins: IconSet[] = ["outline", "linea", "offset", "prism", "solid", "system"];
@@ -110,15 +109,12 @@ export function IconSettings(props: Pick<AppearanceSectionProps, "trackWrite">) 
           </div>
           <div class="icon-settings__files">
             <For each={samples}>{sample => {
-              const native = () => art().get(fileTypeKey(sample));
+              const native = () => draft().file_icon_set === "system" && !(sample.is_dir && draft().folder_color)
+                ? themedArt(art().get(fileTypeKey(sample))) : undefined;
               return <span title={sample.name}>
-                <Show when={draft().file_icon_set === "system" && !(sample.is_dir && draft().folder_color)}
+                <Show when={native()}
                   fallback={<FileArtwork role={sample.role} options={draft()} large class="icon-settings__art" />}>
-                  <Show when={themedArt(native())} fallback={
-                    <svg viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-                      <path d={sample.is_dir ? phosphorPaths.dir : bundledArt(native()) ?? phosphorPaths.file} />
-                    </svg>
-                  }>{src => <img src={src()} alt="" />}</Show>
+                  {src => <img src={src()} alt="" />}
                 </Show>
               </span>;
             }}</For>

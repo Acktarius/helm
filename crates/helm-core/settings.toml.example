@@ -52,7 +52,7 @@ selection_opacity = 100       # integer 15..=100
 # Highlight the file row under the mouse pointer, and pick a hover tint that
 # stays distinct from both the active row (brass) and selected rows (blue).
 row_hover = true
-file_icon_set = "outline"    # outline | linea | offset | prism | solid | system | imported
+file_icon_set = "outline"    # outline | linea | offset | prism | solid | system | imported (new Windows profiles start with system)
 toolbar_icon_set = "outline" # outline | linea | offset | prism | solid | system
 folder_color = ""            # use the set color, or choose e.g. "#38BDF8"
 native_app_icons = true

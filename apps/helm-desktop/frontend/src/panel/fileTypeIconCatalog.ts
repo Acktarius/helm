@@ -50,15 +50,9 @@ export function lookup(extension: string): string | null {
 
 // ------------------------------------------------- the system icon theme ---
 /**
- * The pixel size Helm asks the system icon theme for.
- *
- * Deliberately larger than any icon size Helm displays: an icon is delivered
- * **once while its cached answer remains resident**, and one delivery has to serve every icon-size
- * choice and every display scale, so changing the size setting re-renders the
- * panes without asking the theme anything again. 48 is a standard freedesktop
- * icon size that covers the largest configurable icon at a 2x display scale;
- * SVG themes scale from it exactly and raster themes only ever downscale,
- * which is the direction that does not show artefacts.
+ * The pixel size asked for when the caller names none, as the large settings
+ * preview does. Panes pass the exact pixels a row covers: system themes draw
+ * their small icons separately, and a shrunken large one looks blurred.
  */
 export const THEMED_ICON_REQUEST_PX = 48;
 
@@ -74,16 +68,19 @@ const MAX_TYPE_KEY_UNITS = 1024;
  * The return map has its own byte cap, so a large batch cannot bypass the store. */
 export async function resolveThemed(
   requests: readonly FileTypeRequest[],
+  sizePx = THEMED_ICON_REQUEST_PX,
 ): Promise<ReadonlyMap<string, string>> {
   const unique = [...new Map(requests.slice(0, ICON_BATCH_SIZE)
     .filter(({ key }) => key.length <= MAX_TYPE_KEY_UNITS)
     .map(request => [request.key, request])).values()];
-  let wanted = unique.filter(({ key }) => !delivered.has(key) && !pending.has(key));
+  const slot = (key: string) => `${sizePx}/${key}`;
+  const unknown = ({ key }: FileTypeRequest) => !delivered.has(slot(key)) && !pending.has(slot(key));
+  let wanted = unique.filter(unknown);
   // Backpressure waits for capacity; it never caches a temporary busy state as
   // a missing icon. Normal two-pane scheduling fits exactly in this bound.
   while (pending.size + wanted.length > MAX_PENDING_TYPES) {
     await Promise.race(pending.values());
-    wanted = unique.filter(({ key }) => !delivered.has(key) && !pending.has(key));
+    wanted = unique.filter(unknown);
   }
   let asked: Promise<void> | undefined;
   if (wanted.length > 0) {
@@ -92,27 +89,27 @@ export async function resolveThemed(
       try {
         const resolved = await invoke<{ key: string; src: string }[]>("resolve_file_type_icons", {
           requests: wanted.map(({ key, name, is_dir }) => ({ key, name, ...(is_dir ? { is_dir: true } : {}) })),
-          sizePx: THEMED_ICON_REQUEST_PX,
+          sizePx,
         });
         for (const { key } of wanted) {
           const src = resolved.find(answer => answer.key === key)?.src ?? null;
           if (!batch.set(key, src)) batch.set(key, null);
         }
-        for (const [key, src] of batch.snapshot()) delivered.set(key, src);
+        for (const [key, src] of batch.snapshot()) delivered.set(slot(key), src);
       } catch (error) {
-        for (const { key } of wanted) delivered.set(key, null);
+        for (const { key } of wanted) delivered.set(slot(key), null);
         throw error;
       }
     })();
     for (const { key } of wanted) {
-      pending.set(key, asked.then(() => batch.get(key) ?? null, () => null));
+      pending.set(slot(key), asked.then(() => batch.get(key) ?? null, () => null));
     }
     // Register cleanup after the promises, including synchronous invoke failure.
-    const release = () => { for (const { key } of wanted) pending.delete(key); };
+    const release = () => { for (const { key } of wanted) pending.delete(slot(key)); };
     void asked.then(release, release);
   }
   // Capture shared promises before settlement deletes their pending entries.
-  const answers = unique.map(({ key }) => [key, pending.get(key) ?? delivered.get(key)] as const);
+  const answers = unique.map(({ key }) => [key, pending.get(slot(key)) ?? delivered.get(slot(key))] as const);
   if (asked) await asked;
   const art = new IconDataCache<string>(ICON_BATCH_SIZE, iconStringBytes);
   for (const [key, answer] of answers) {
@@ -136,6 +133,7 @@ export async function resolveEmbedded(
   tab: number,
   generation: number,
   requests: readonly EmbeddedIconRequest[],
+  sizePx = THEMED_ICON_REQUEST_PX,
 ): Promise<ReadonlyMap<string, string>> {
   const unique = [...new Map(
     requests
@@ -143,10 +141,13 @@ export async function resolveEmbedded(
       .filter(({ key, cacheKey }) => key.length <= MAX_TYPE_KEY_UNITS && cacheKey.length <= MAX_TYPE_KEY_UNITS)
       .map(request => [request.cacheKey, request]),
   ).values()];
-  let wanted = unique.filter(({ cacheKey }) => !embeddedDelivered.has(cacheKey) && !embeddedPending.has(cacheKey));
+  const slot = (cacheKey: string) => `${sizePx}/${cacheKey}`;
+  const unknown = ({ cacheKey }: EmbeddedIconRequest) =>
+    !embeddedDelivered.has(slot(cacheKey)) && !embeddedPending.has(slot(cacheKey));
+  let wanted = unique.filter(unknown);
   while (embeddedPending.size + wanted.length > MAX_EMBEDDED_PENDING) {
     await Promise.race(embeddedPending.values());
-    wanted = unique.filter(({ cacheKey }) => !embeddedDelivered.has(cacheKey) && !embeddedPending.has(cacheKey));
+    wanted = unique.filter(unknown);
   }
   let asked: Promise<void> | undefined;
   if (wanted.length > 0) {
@@ -163,25 +164,25 @@ export async function resolveEmbedded(
             mtime,
             ...(is_dir ? { is_dir: true } : {}),
           })),
-          sizePx: THEMED_ICON_REQUEST_PX,
+          sizePx,
         });
         for (const { cacheKey } of wanted) {
           const src = resolved.find(answer => answer.key === cacheKey)?.src ?? null;
           if (!batch.set(cacheKey, src)) batch.set(cacheKey, null);
         }
-        for (const [cacheKey, src] of batch.snapshot()) embeddedDelivered.set(cacheKey, src);
+        for (const [cacheKey, src] of batch.snapshot()) embeddedDelivered.set(slot(cacheKey), src);
       } catch (error) {
-        for (const { cacheKey } of wanted) embeddedDelivered.set(cacheKey, null);
+        for (const { cacheKey } of wanted) embeddedDelivered.set(slot(cacheKey), null);
         throw error;
       }
     })();
     for (const { cacheKey } of wanted) {
-      embeddedPending.set(cacheKey, asked.then(() => batch.get(cacheKey) ?? null, () => null));
+      embeddedPending.set(slot(cacheKey), asked.then(() => batch.get(cacheKey) ?? null, () => null));
     }
-    const release = () => { for (const { cacheKey } of wanted) embeddedPending.delete(cacheKey); };
+    const release = () => { for (const { cacheKey } of wanted) embeddedPending.delete(slot(cacheKey)); };
     void asked.then(release, release);
   }
-  const answers = unique.map(({ key, cacheKey }) => [key, embeddedPending.get(cacheKey) ?? embeddedDelivered.get(cacheKey)] as const);
+  const answers = unique.map(({ key, cacheKey }) => [key, embeddedPending.get(slot(cacheKey)) ?? embeddedDelivered.get(slot(cacheKey))] as const);
   if (asked) await asked;
   const art = new IconDataCache<string>(EMBEDDED_ICON_BATCH_SIZE, iconStringBytes);
   for (const [key, answer] of answers) {

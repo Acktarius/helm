@@ -62,6 +62,7 @@ import { panelEmptyCopy, panelState, panelStatus, panelWorkingIndicator } from "
 import { paneBackTestId, paneBreadcrumbTestId, paneCancelTestId, paneDriveMenuTestId, paneFooterTestId, paneListingStateTestId, paneProgressTestId, paneRefreshTestId, paneRetryTestId, paneRowsTestId, paneSortTestId } from "./paneTestIds";
 import { FileArtwork } from "../icons/FileArtwork";
 import { fileRole, icons } from "../icons/iconSets";
+import { rowIconDevicePx } from "../theme";
 import { PHOSPHOR_VIEWBOX, phosphorPaths } from "../icons/phosphor";
 import { paneCapacityPresentation } from "./paneCapacity";
 import { paneSelectionSummary } from "./paneFooter";
@@ -75,7 +76,7 @@ import {
   isRenameRow,
   type RenameTarget,
 } from "./inlineRename";
-import { bundledArt, createFileTypeIcons, embeddedIconKey, fileTypeKey, themedArt, usableThemedSrc, type FileTypeArt } from "./fileTypeIcons";
+import { createFileTypeIcons, embeddedIconKey, fileTypeKey, themedArt, usableThemedSrc, type FileTypeArt } from "./fileTypeIcons";
 import { createTabBoundPanelProjection } from "./tabBoundPanelProjection";
 import type { PointerModifiers } from "./pointerRoute";
 import { createPaneBackgroundPointer } from "./backgroundPointer";
@@ -144,7 +145,7 @@ function usePack(row: Row): boolean {
   return !row.is_symlink && (icons().file_icon_set !== "system" || (row.is_dir && !!icons().folder_color));
 }
 
-function EntryIcon(props: { row: Row; path?: string; src?: string }) {
+function EntryIcon(props: { row: Row; src?: string }) {
   // The themed image this cell already failed to decode, if any — see
   // `usableThemedSrc` for why this holds the URL rather than a flag.
   const [failedSrc, setFailedSrc] = createSignal<string | null>(null);
@@ -156,19 +157,13 @@ function EntryIcon(props: { row: Row; path?: string; src?: string }) {
           : undefined
       }
       fallback={
-        <Show when={usePack(props.row)} fallback={
+        <Show when={!props.row.is_symlink} fallback={
           <svg class="row__icon" viewBox={PHOSPHOR_VIEWBOX} fill="currentColor" aria-hidden="true">
-            <path
-              d={
-                props.row.is_symlink
-                  ? phosphorPaths.symlink
-                  : props.row.is_dir
-                    ? phosphorPaths.dir
-                    : props.path ?? phosphorPaths.file
-              }
-            />
+            <path d={phosphorPaths.symlink} />
           </svg>
         }>
+          {/* The System set draws as Outline here, until or instead of the
+              system's own image. */}
           <FileArtwork role={fileRole(fileTypeKey(props.row))} options={icons()} />
         </Show>
       }
@@ -1300,6 +1295,7 @@ export function FilePanel(props: FilePanelProps) {
         ? { tab: props.tab, generation: win.generation, scopeKey: props.chromeIdentity }
         : undefined,
       icons().file_icon_set === "system",
+      rowIconDevicePx(),
     );
   });
   onCleanup(() => fileIcons.dispose());
@@ -2742,7 +2738,6 @@ export function FilePanel(props: FilePanelProps) {
                           >
                           <EntryIcon
                             row={entry().row}
-                            path={bundledArt(iconPaths().get(fileTypeKey(entry().row)))}
                             src={(icons().native_app_icons ? themedArt(iconPaths().get(embeddedIconKey(entry().row))) : undefined)
                               ?? (usePack(entry().row) ? undefined : themedArt(iconPaths().get(fileTypeKey(entry().row))))}
                           />

@@ -40,12 +40,14 @@ describe("themed file type catalog", () => {
     expect(art).toEqual(new Map([["rs", "data:image/svg+xml;base64,UlM="]]));
   });
 
-  it("asks at a size no smaller than the largest icon Helm can display, so a size change never re-asks", async () => {
+  it("keeps each size's image apart, so a row never gets one drawn for another size", async () => {
     const catalog = await freshCatalog();
-    const { ICON_SIZE_PX } = await import("../theme");
-    expect(catalog.THEMED_ICON_REQUEST_PX).toBeGreaterThanOrEqual(
-      Math.max(...Object.values(ICON_SIZE_PX)),
-    );
+    invoke.mockImplementation(async (_command: string, { sizePx }: { sizePx: number }) => [{ key: "rs", src: `at ${sizePx}` }]);
+    const request = [{ key: "rs", name: "main.rs" }];
+    for (const px of [16, 24, 16]) {
+      expect(await catalog.resolveThemed(request, px)).toEqual(new Map([["rs", `at ${px}`]]));
+    }
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 
   it("serves two panes asking at the same moment from one ask, not two", async () => {

@@ -145,7 +145,9 @@ describe("breadcrumb bar (UX-09)", () => {
     expect(host.querySelector('[data-icon-role=folder]')).toBeNull();
     applyIcons({ ...iconDefaults, file_icon_set: "system" });
     await settle();
-    expect(host.querySelector('[data-icon-role]')).toBeNull();
+    // Until Windows answers, or if it has no icon, the row keeps Helm's
+    // coloured artwork. The tile keeps its extension sheet.
+    expect(host.querySelectorAll('[data-icon-role=pdf][data-icon-set=system]')).toHaveLength(1);
     expect(host.querySelector(".row__thumb svg text")?.textContent).toBe("PDF");
   });
 

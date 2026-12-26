@@ -653,9 +653,9 @@ impl OsEmbeddedFileIcons {
             return Ok(EmbeddedIconAnswer::None);
         };
         let decoded = if ext == "lnk" {
-            windows_extract_shell_file_icon(&wide)
+            windows_extract_shell_file_icon(&wide, size)
         } else {
-            windows_extract_private_icon(&wide, size)
+            windows_extract_private_icon(&wide, 0, size)
         };
         Ok(match decoded {
             Some((width, height, data)) => EmbeddedIconAnswer::Icon(Arc::new(EmbeddedIcon {
@@ -667,12 +667,35 @@ impl OsEmbeddedFileIcons {
     }
 }
 
+/// One icon out of a program or icon file named by the registry, skipping
+/// anything that is not on a local drive.
 #[cfg(target_os = "windows")]
-fn windows_extract_private_icon(wide: &[u16], size: IconSize) -> Option<(u32, u32, Vec<u8>)> {
+pub(super) fn windows_extract_local_resource_icon(
+    path: &str,
+    index: i32,
+    size: IconSize,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let drive = windows_local_drive_root(Path::new(path))?;
+    if !OsEmbeddedFileIcons::default().is_local_drive(drive) {
+        return None;
+    }
+    let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    if wide.len() > 260 {
+        return None;
+    }
+    windows_extract_private_icon(&wide, index, size)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_extract_private_icon(
+    wide: &[u16],
+    index: i32,
+    size: IconSize,
+) -> Option<(u32, u32, Vec<u8>)> {
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, PrivateExtractIconsW, HICON};
 
     if wide.len() > 260 {
-        return windows_extract_shell_file_icon(wide);
+        return windows_extract_shell_file_icon(wide, size);
     }
     let mut fixed = [0u16; 260];
     fixed[..wide.len()].copy_from_slice(wide);
@@ -680,7 +703,15 @@ fn windows_extract_private_icon(wide: &[u16], size: IconSize) -> Option<(u32, u3
     let mut hicons = [HICON::default()];
     let mut icon_id: u32 = 0;
     let count = unsafe {
-        PrivateExtractIconsW(&fixed, 0, px, px, Some(&mut hicons), Some(&mut icon_id), 0)
+        PrivateExtractIconsW(
+            &fixed,
+            index,
+            px,
+            px,
+            Some(&mut hicons),
+            Some(&mut icon_id),
+            0,
+        )
     };
     if count == 0 || count == u32::MAX || hicons[0].is_invalid() {
         return None;
@@ -693,15 +724,16 @@ fn windows_extract_private_icon(wide: &[u16], size: IconSize) -> Option<(u32, u3
 }
 
 #[cfg(target_os = "windows")]
-fn windows_extract_shell_file_icon(wide: &[u16]) -> Option<(u32, u32, Vec<u8>)> {
+fn windows_extract_shell_file_icon(wide: &[u16], size: IconSize) -> Option<(u32, u32, Vec<u8>)> {
     use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
-    use windows::Win32::UI::Shell::{
-        SHGetFileInfoW, SHFILEINFOW, SHGFI_FLAGS, SHGFI_ICON, SHGFI_LARGEICON,
-    };
+    use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_FLAGS, SHGFI_ICON};
     use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 
     let _com = super::ComApartmentGuard::enter();
-    let _shell = super::WINDOWS_SHELL_ICON_LOCK
+    // Also initializes the shell's image list before this lookup overlaps others.
+    let noassoc = super::windows_noassoc_icon_index();
+    let size_flag = super::windows_size_flag(size, super::windows_small_icon_px());
+    let _shell = super::WINDOWS_SHORTCUT_ICON_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let mut info = SHFILEINFOW::default();
@@ -711,13 +743,13 @@ fn windows_extract_shell_file_icon(wide: &[u16]) -> Option<(u32, u32, Vec<u8>)> 
             FILE_FLAGS_AND_ATTRIBUTES(0),
             Some(&mut info),
             u32::try_from(std::mem::size_of::<SHFILEINFOW>()).unwrap_or(0),
-            SHGFI_FLAGS(SHGFI_ICON.0 | SHGFI_LARGEICON.0),
+            SHGFI_FLAGS(SHGFI_ICON.0 | size_flag),
         )
     };
     if asked == 0 || info.hIcon.is_invalid() {
         return None;
     }
-    let decoded = if super::windows_noassoc_icon_index_locked() == Some(info.iIcon) {
+    let decoded = if noassoc == Some(info.iIcon) {
         None
     } else {
         super::hicon_to_rgba(info.hIcon)

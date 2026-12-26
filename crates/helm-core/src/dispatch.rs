@@ -9516,7 +9516,7 @@ mod dispatch_tests {
                 selection_opacity: 100,
                 row_hover: true,
                 row_hover_color: helm_api::RowHoverColorChoice::Subtle,
-                file_icon_set: Default::default(),
+                file_icon_set: crate::settings::UiSettings::default().file_icon_set,
                 toolbar_icon_set: Default::default(),
                 folder_color: String::new(),
                 native_app_icons: true,
