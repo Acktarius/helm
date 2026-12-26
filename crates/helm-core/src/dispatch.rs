@@ -2487,7 +2487,7 @@ fn handle_query_core(
             if workspace.quick_view_session().is_none() {
                 workspace.apply_pending_session_rebinds();
             }
-            if let Some(error) = workspace.quick_view_password_error() {
+            if let Some(error) = workspace.quick_view_refusal() {
                 return Err(error.clone());
             }
             Ok(QueryResult::View(view_query_result(

@@ -120,6 +120,7 @@ pub(crate) struct Node {
     pub(crate) kind: NodeKind,
     pub(crate) is_hidden: bool,
     pub(crate) entry_attributes: EntryAttributes,
+    pub(crate) online_only: bool,
     pub(crate) mtime: Option<i64>,
     pub(crate) atime: Option<i64>,
     pub(crate) archive: bool,
@@ -135,6 +136,7 @@ impl Node {
             kind: NodeKind::Dir,
             is_hidden,
             entry_attributes: EntryAttributes::default(),
+            online_only: false,
             mtime: None,
             atime: None,
             archive: false,
@@ -150,6 +152,7 @@ impl Node {
             kind: NodeKind::File(std::sync::Arc::new(body)),
             is_hidden,
             entry_attributes: EntryAttributes::default(),
+            online_only: false,
             mtime: None,
             atime: None,
             archive: false,
@@ -165,6 +168,7 @@ impl Node {
             kind: NodeKind::Symlink(target),
             is_hidden,
             entry_attributes: EntryAttributes::default(),
+            online_only: false,
             mtime: None,
             atime: None,
             archive: false,
@@ -362,6 +366,11 @@ impl Tree {
 
     pub(crate) fn metadata(&self, path: &VPath) -> VfsResult<Metadata> {
         Ok(self.require(path.segments(), path)?.metadata())
+    }
+
+    pub(crate) fn is_online_only(&self, path: &VPath) -> bool {
+        self.require(path.segments(), path)
+            .is_ok_and(|node| node.online_only)
     }
 
     pub(crate) fn node_attributes(&self, path: &VPath) -> VfsResult<NodeAttributes> {

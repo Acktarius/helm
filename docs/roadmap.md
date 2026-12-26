@@ -399,11 +399,10 @@ check them again before relying on them.
 
 ### Should close before the public release
 
-- **Online-only cloud files.** Quick View, Find in file contents and
-  compare-by-content read OneDrive, iCloud and Dropbox placeholder files like
-  ordinary files, which can start downloads without asking. Space usage reads
-  metadata only and is not affected. Skip such files on those three paths and
-  report how many were skipped. The rest of
+- ~~**Online-only cloud files.**~~ Done 2026-12-26
+  ([ADR-0219](adr/0219-never-download-cloud-files-unasked.md)): Quick View,
+  Find in file contents and compare-by-content skip them and say so. Not yet
+  tried with a real OneDrive or iCloud folder. The rest of
   [cloud-storage-access](../openspec/changes/cloud-storage-access/proposal.md)
   waits until after the release.
 - **Stale documents.** The README still calls Helm an MVP candidate, the user

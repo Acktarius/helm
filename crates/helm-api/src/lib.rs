@@ -4509,6 +4509,10 @@ pub struct FindCoverage {
     /// never a hit. Incomplete coverage.
     #[serde(default)]
     pub skipped_over_limit: u64,
+    /// Content candidates a cloud service keeps online only: reading them
+    /// would download them, so they are not opened. Incomplete coverage.
+    #[serde(default)]
+    pub skipped_online_only: u64,
     /// Folders that could not be listed below a root, or were listed only
     /// in part (an entry the provider could not return — a root's own
     /// folder included): that root is `partial`. Incomplete coverage.
@@ -4606,6 +4610,9 @@ pub enum FindSkipReason {
     /// Past [`FIND_CONTENT_SCAN_LIMIT_BYTES`] without a match
     /// ([`FindCoverage::skipped_over_limit`]).
     OverLimit,
+    /// Kept online only by a cloud service; not opened, because that would
+    /// download it ([`FindCoverage::skipped_online_only`]).
+    OnlineOnly,
     /// A folder below a root could not be listed, or an entry of a searched
     /// folder could not be returned; the path is that folder, and its root
     /// is `partial`
@@ -10498,6 +10505,9 @@ pub enum ApiErrorKind {
     /// mode is disabled — distinct from [`Self::NoViewerSession`] (enabled
     /// but no preview file, e.g. directory cursor).
     QuickViewDisabled,
+    /// Quick View refused a file that a cloud service keeps online only:
+    /// opening it would download it. `view.open` does that on request.
+    OnlineOnly,
     /// A viewer search literal was empty or contained a line break.
     InvalidViewerSearchNeedle,
     /// A viewer regular expression is invalid or exceeds compilation limits.
@@ -13393,6 +13403,7 @@ quick_search: None,
                     skipped_invalid_encoding: 2,
                     skipped_binary: 3,
                     skipped_over_limit: 0,
+                    skipped_online_only: 0,
                     skipped_listing_failures: 0,
                     content_reads: 9,
                     archives_inspected: 2,
@@ -13431,6 +13442,7 @@ quick_search: None,
                     skipped_invalid_encoding: 0,
                     skipped_binary: 0,
                     skipped_over_limit: 1,
+                    skipped_online_only: 0,
                     skipped_listing_failures: 2,
                     content_reads: 4,
                     archives_inspected: 1,

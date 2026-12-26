@@ -223,6 +223,10 @@ Content criteria SHALL support contains, does-not-contain and regex with indepen
 - **WHEN** only name and metadata criteria are submitted
 - **THEN** binary content does not cause a skip and no content reads are performed
 
+#### Scenario: Online-only files are not downloaded
+- **WHEN** a content search, or a search inside archives, reaches a file that a cloud service keeps online only
+- **THEN** the file is not opened, it is counted in `skipped_online_only` and listed with the reason `online_only`, and the coverage is not complete
+
 ### Requirement: Search criteria can be saved without running
 Core SHALL expose bounded save/list/load/rename/delete operations for versioned structured saved criteria under the documented user configuration root, with a schema and example. Saved searches SHALL be limited to 100 entries and names to 120 UTF-8 bytes. Duplicate names and write failures SHALL be explicit errors. Atomic writes SHALL preserve prior valid data; unknown schemas SHALL be reported without overwrite. Loading SHALL return draft criteria without starting a search. Saved roots SHALL use stable connection identities where applicable and exclude credentials. Recent submitted criteria SHALL be capped at 10 with opt-in recording and clear/disable operations; explicit saves may include content text.
 

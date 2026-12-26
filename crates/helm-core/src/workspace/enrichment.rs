@@ -530,6 +530,9 @@ fn read_bounded(
     path: &VPath,
     cancelled: &AtomicBool,
 ) -> Option<Vec<u8>> {
+    if provider.is_online_only(path) {
+        return None;
+    }
     let mut handle = provider.read(path).ok()?;
     let mut bytes = Vec::new();
     let mut buffer = vec![0u8; 64 * 1024];

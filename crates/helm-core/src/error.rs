@@ -698,6 +698,10 @@ pub enum CoreError {
     NoViewerSession,
     #[error("no active file comparison")]
     NoDiffSession,
+    /// Quick View on a file whose content is only in the cloud. Not opened,
+    /// because that would download it unasked.
+    #[error("This file is online only. Quick View does not download it. Press F3 to download and view it.")]
+    OnlineOnly,
     /// `Query::QuickView` while quick-view mode is disabled (distinct from
     /// [`Self::NoViewerSession`], which covers an enabled quick-view with no
     /// preview session — e.g. cursor on a directory).
@@ -2158,6 +2162,11 @@ fn classify(err: &CoreError) -> (helm_api::ApiErrorKind, Option<String>, Option<
             Kind::NoViewerSession,
             None,
             Some("open a file with view.open first"),
+        ),
+        CoreError::OnlineOnly => (
+            Kind::OnlineOnly,
+            None,
+            Some("open the file with view.open to download and view it"),
         ),
         CoreError::QuickViewDisabled => (
             Kind::QuickViewDisabled,

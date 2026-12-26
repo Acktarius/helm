@@ -156,6 +156,7 @@ describe("coverage counts by reason", () => {
         skipped_binary: 1,
         skipped_invalid_encoding: 3,
         skipped_over_limit: 1,
+        skipped_online_only: 5,
         skipped_unknown_metadata: 4,
         skipped_listing_failures: 2,
       }),
@@ -163,6 +164,7 @@ describe("coverage counts by reason", () => {
       "3 not UTF-8 text",
       "1 binary",
       "1 too large to scan",
+      "5 online only (not downloaded)",
       "4 without a modified time",
       "2 folders could not be listed",
     ]);

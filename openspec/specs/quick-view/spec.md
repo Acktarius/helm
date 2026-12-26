@@ -36,6 +36,13 @@ disabled) and be restored on load.
 - **THEN** quick view remains enabled and there is no successful file preview
   session for that cursor target
 
+#### Scenario: Online-only file under cursor is not downloaded
+- **WHEN** quick view is enabled and the cursor is on a file that a cloud
+  service keeps online only
+- **THEN** the file is not opened, `Query::QuickView` is refused with
+  `OnlineOnly` and a reason that names F3, and no lines of the previous file
+  stay on screen
+
 #### Scenario: Folder under cursor is summarized
 - **WHEN** quick view is enabled and the active cursor is on a subfolder row
   (not the `..` parent entry)

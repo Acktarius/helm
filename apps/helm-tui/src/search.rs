@@ -412,6 +412,7 @@ fn fresh_status(result: &SearchView) -> String {
                 ("encoding", coverage.skipped_invalid_encoding),
                 ("binary", coverage.skipped_binary),
                 ("limit", coverage.skipped_over_limit),
+                ("online only", coverage.skipped_online_only),
                 ("listing", coverage.skipped_listing_failures),
                 ("encrypted archives", coverage.skipped_archives_encrypted),
                 ("corrupt archives", coverage.skipped_archives_corrupt),

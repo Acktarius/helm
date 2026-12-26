@@ -704,6 +704,10 @@ impl VfsProvider for FakeVfs {
         Ok(ListingStream::from_entries(entries))
     }
 
+    fn is_online_only(&self, path: &VPath) -> bool {
+        lock_or_recover(&self.tree).is_online_only(path)
+    }
+
     fn metadata(&self, path: &VPath) -> VfsResult<Metadata> {
         self.check(OpKind::Metadata, path)?;
         lock_or_recover(&self.tree).metadata(path)

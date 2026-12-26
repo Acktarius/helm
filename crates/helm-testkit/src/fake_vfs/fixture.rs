@@ -224,6 +224,14 @@ impl FakeVfsBuilder {
         Ok(self)
     }
 
+    /// Mark a declared file as one that a read would first download.
+    pub fn online_only(mut self, path: &str) -> Self {
+        if let Some(node) = self.nodes.get_mut(&parse_segments(path)) {
+            node.online_only = true;
+        }
+        self
+    }
+
     /// Have the built fake report `width` from
     /// [`helm_vfs::VfsProvider::parallel_items`] (default one).
     pub fn parallel_items(mut self, width: usize) -> Self {

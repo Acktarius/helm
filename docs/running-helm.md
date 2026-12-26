@@ -3041,7 +3041,9 @@ found; the whole file is validated as it streams, no lossy decoding),
 `skipped_binary` (a NUL in the first 8 KiB) and `skipped_over_limit` (longer
 than the 1 GiB content scan limit, `helm_api::FIND_CONTENT_SCAN_LIMIT_BYTES`,
 without a match in that first 1 GiB; under `not_contains` a file listed larger
-than the limit is not opened at all). A `contains` match counts wherever it is
+than the limit is not opened at all). `skipped_online_only` counts files that
+a cloud service keeps online only; they are not opened, because that would
+download them (ADR-0219). A `contains` match counts wherever it is
 found in the first 1 GiB, whatever the encoding. A cancel stops a long read at
 the next chunk (64 KiB). Name/metadata-only searches read no file content, so
 binary or unreadable files are ordinary hits there. The one-shot `find` output
@@ -3060,7 +3062,7 @@ name/metadata-only search). Intentional exclusions (`excluded_folders`,
 `Query::FindSkipped {session?, offset?, len}` / workspace `query find-skipped
 [--session N] [--offset N] [--len N]` pages the skipped entries in walk order,
 each `{path, reason, failure?}` with `reason` one of `unknown_metadata`,
-`unreadable`, `invalid_encoding`, `binary`, `over_limit`, `listing_failed`,
+`unreadable`, `invalid_encoding`, `binary`, `over_limit`, `online_only`, `listing_failed`,
 `root_failed` (`failure` = the provider error, for `unreadable`,
 `listing_failed` and `root_failed`). At most 200 entries a
 page (`helm_api::FIND_SKIPPED_PAGE_MAX`; a larger `--len` is clamped) and

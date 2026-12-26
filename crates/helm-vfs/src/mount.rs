@@ -1060,6 +1060,11 @@ impl VfsProvider for MountedProvider {
         }
     }
 
+    fn is_online_only(&self, path: &VPath) -> bool {
+        self.route(path)
+            .is_ok_and(|(provider, relative)| provider.is_online_only(&relative))
+    }
+
     fn metadata(&self, path: &VPath) -> Result<crate::provider::Metadata> {
         let (provider, relative) = self.route(path)?;
         provider

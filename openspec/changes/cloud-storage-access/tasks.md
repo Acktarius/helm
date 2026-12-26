@@ -8,6 +8,8 @@ Phasing: **Phase 0** settles evidence and decisions for both parts. **Phase 1 (P
 - [ ] 1.4 Write the ADR "Online-only files follow one content-access policy": availability sources per OS, explicit vs implicit purposes, stale-marker guards, and which consumers must use it. Verify: the ADR is indexed in `docs/adr/README.md`.
 - [ ] 1.5 Ask the user about open question 2 (a pinned rclone on the Linux CI runner) and open question 5 (generic `helm-cli settings --json --dry-run` first). Record the answers in `design.md`. Verify: both questions have recorded decisions before tasks 6.1 and 7.2 start.
 
+> **Partly delivered 2026-12-26 (ADR-0219).** `VfsProvider::is_online_only` and the skips in Quick View, Find, compare by content, thumbnails, image columns and Multi-Rename photo fields are in place. Tasks 2.1, 3.2 and 3.4 build on that instead of a second check; what is left of Part B is showing availability in listings, the F3 question and the transfer counts.
+
 ## 2. Phase 1 (Part B) — Availability in platform and VFS
 
 - [ ] 2.1 Add pure availability decoders in `helm-platform`: Windows attributes to availability, macOS `st_flags` to availability, Linux constant. Write table tests for every bit combination from 1.2. Verify: `cargo test -p helm-platform availability`.

@@ -3607,6 +3607,11 @@ impl VfsProvider for LocalProvider {
         self.list_with_liveness(path, &opts, Arc::new(()))
     }
 
+    fn is_online_only(&self, path: &VPath) -> bool {
+        self.resolve(path)
+            .is_ok_and(|real| helm_platform::online_only::is_online_only(&real))
+    }
+
     fn metadata(&self, path: &VPath) -> Result<Metadata> {
         let real = self.resolve(path)?;
         // `symlink_metadata`: report the node itself, not its target.

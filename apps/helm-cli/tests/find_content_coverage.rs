@@ -138,6 +138,7 @@ fn expected_not_contains() -> (Vec<String>, Vec<(&'static str, u64)>) {
             ("skipped_invalid_encoding", invalid),
             ("skipped_binary", binary),
             ("skipped_over_limit", 0),
+            ("skipped_online_only", 0),
         ],
     )
 }
@@ -427,4 +428,36 @@ fn workspace_query_find_skipped_pages_the_details() {
         "{whole}"
     );
     session.finish();
+}
+
+/// A file marked offline, as OneDrive marks one it keeps online only, is
+/// counted and named, not opened. Both ways of walking a folder agree.
+#[cfg(windows)]
+#[test]
+fn content_find_does_not_open_an_offline_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for name in ["cloud.txt", "here.txt"] {
+        fs::write(dir.path().join(name), "needle").expect("fixture");
+    }
+    let done = Command::new("attrib")
+        .arg("+O")
+        .arg(dir.path().join("cloud.txt"))
+        .status()
+        .expect("attrib runs");
+    assert!(done.success());
+    for more in [&[][..], &["--search-archives"][..]] {
+        let output = helm_cli()
+            .arg("find")
+            .arg("--root")
+            .arg(dir.path())
+            .args(["--content", NEEDLE])
+            .args(more)
+            .output()
+            .expect("helm-cli runs");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(text.contains("\"skipped_online_only\":1"), "{text}");
+        assert!(text.contains("\"content_reads\":1"), "{text}");
+        assert!(text.contains("\"reason\":\"online_only\""), "{text}");
+    }
 }

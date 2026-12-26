@@ -39,6 +39,8 @@ pub struct LocalDirRecord<'a> {
     pub is_readonly: bool,
     pub is_system: bool,
     pub is_reparse_surrogate: bool,
+    /// Reading it would first download it ([`crate::online_only`]).
+    pub is_online_only: bool,
 }
 
 impl LocalDirRecord<'_> {
@@ -562,6 +564,7 @@ mod win_nt {
                         is_readonly: attrs & FILE_ATTRIBUTE_READONLY.0 != 0,
                         is_system: attrs & FILE_ATTRIBUTE_SYSTEM.0 != 0,
                         is_reparse_surrogate,
+                        is_online_only: crate::online_only::attributes_say_online_only(attrs),
                     }));
                 }
                 if next == 0 {

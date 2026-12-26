@@ -97,6 +97,28 @@ fn default_scan_exceeds_125000_and_indexes_sparse_matches_before_slicing() {
 }
 
 #[test]
+fn compare_by_content_names_online_only_files_instead_of_reading_them() {
+    let mut ws = workspace(
+        FakeVfs::builder()
+            .dir("/left")
+            .dir("/right")
+            .file_with_content("/left/cloud.txt", "abc")
+            .file_with_content("/right/cloud.txt", "abc")
+            .online_only("/right/cloud.txt")
+            .build(),
+    );
+    for (by_content, expected) in [(false, "equal_metadata"), (true, "unreadable")] {
+        let answer = compare(
+            &mut ws,
+            json!({"by_content": by_content, "ignore_date": true}),
+        );
+        let row = &answer["rows"][0];
+        assert_eq!(row["classification"], expected, "{answer}");
+        assert_eq!(row.to_string().contains("online only"), by_content, "{row}");
+    }
+}
+
+#[test]
 fn recursive_scan_distinguishes_metadata_from_bytes_and_applies_filter() {
     let mut ws = workspace(
         FakeVfs::builder()

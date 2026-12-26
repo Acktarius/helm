@@ -687,6 +687,30 @@ describe("viewer_search_controller", () => {
     expect(snap.matchCase).toBe(true);
   });
 
+  it("shows no lines of the previous file on an online-only one", async () => {
+    let onlineOnly = false;
+    const controller = createFilePreviewController({
+      source: "quick-view",
+      query: async () => {
+        if (onlineOnly) throw { kind: "OnlineOnly", reason: "This file is online only." };
+        return {
+          View: textView({
+            lines: [{ line_index: 0, byte_offset: 0, text: "previous file" }],
+            indexed_lines: 1,
+          }),
+        };
+      },
+    });
+    await controller.attach();
+    onlineOnly = true;
+    await controller.attach();
+
+    const snap = controller.snapshot();
+    expect(snap.error).toBe("This file is online only.");
+    expect(snap.textRows ?? []).toEqual([]);
+    expect(snap.path).toBeNull();
+  });
+
   it("stops search polling as soon as a debounced quick-view retarget arrives", async () => {
     vi.useFakeTimers();
     try {

@@ -22,7 +22,7 @@ pub(crate) struct ImageMetadata {
 
 impl ImageMetadata {
     pub(crate) fn read(provider: &dyn VfsProvider, path: &VPath, cancelled: &AtomicBool) -> Self {
-        if cancelled.load(Ordering::Relaxed) {
+        if cancelled.load(Ordering::Relaxed) || provider.is_online_only(path) {
             return Self::default();
         }
         let Ok(mut file) = provider.read(path) else {

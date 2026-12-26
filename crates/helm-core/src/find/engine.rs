@@ -409,6 +409,7 @@ struct Shared {
     skipped_invalid_encoding: AtomicU64,
     skipped_binary: AtomicU64,
     skipped_over_limit: AtomicU64,
+    skipped_online_only: AtomicU64,
     skipped_listing_failures: AtomicU64,
     /// Files opened to read content — `0` for a name/metadata-only walk.
     content_reads: AtomicU64,
@@ -647,6 +648,7 @@ impl Shared {
                 FindSkipReason::InvalidEncoding => Some(&self.skipped_invalid_encoding),
                 FindSkipReason::Binary => Some(&self.skipped_binary),
                 FindSkipReason::OverLimit => Some(&self.skipped_over_limit),
+                FindSkipReason::OnlineOnly => Some(&self.skipped_online_only),
                 FindSkipReason::ListingFailed => Some(&self.skipped_listing_failures),
                 FindSkipReason::ArchiveEncrypted => Some(&self.skipped_archives_encrypted),
                 FindSkipReason::ArchiveCorrupt => Some(&self.skipped_archives_corrupt),
@@ -1123,6 +1125,7 @@ impl FindSession {
             skipped_invalid_encoding: AtomicU64::new(0),
             skipped_binary: AtomicU64::new(0),
             skipped_over_limit: AtomicU64::new(0),
+            skipped_online_only: AtomicU64::new(0),
             skipped_listing_failures: AtomicU64::new(0),
             content_reads: AtomicU64::new(0),
             archives_inspected: AtomicU64::new(0),
@@ -1303,6 +1306,7 @@ impl FindSession {
             &shared.skipped_invalid_encoding,
             &shared.skipped_binary,
             &shared.skipped_over_limit,
+            &shared.skipped_online_only,
             &shared.skipped_listing_failures,
             &shared.skipped_archives_encrypted,
             &shared.skipped_archives_corrupt,
@@ -1328,6 +1332,7 @@ impl FindSession {
             skipped_invalid_encoding: self.shared.skipped_invalid_encoding.load(Ordering::SeqCst),
             skipped_binary: self.shared.skipped_binary.load(Ordering::SeqCst),
             skipped_over_limit: self.shared.skipped_over_limit.load(Ordering::SeqCst),
+            skipped_online_only: shared.skipped_online_only.load(Ordering::SeqCst),
             skipped_listing_failures: shared.skipped_listing_failures.load(Ordering::SeqCst),
             content_reads: shared.content_reads.load(Ordering::SeqCst),
             archives_inspected: shared.archives_inspected.load(Ordering::SeqCst),
@@ -2717,6 +2722,20 @@ fn list_dir(
                 depth: task.depth + 1,
             });
         }
+        if archive_candidate && context.provider.is_online_only(&child) {
+            outcome.skips.push(Skip::new(
+                shared,
+                (outcome.hits.len(), 0),
+                || child.clone(),
+                FindSkipReason::OnlineOnly,
+                None,
+            ));
+            // Its name can still match, only what is inside stays unknown.
+            if passes && context.content_matcher.is_none() {
+                outcome.hits.push(Some(FindHit::from_entry(child, &entry)));
+            }
+            continue;
+        }
         if archive_candidate {
             match sniff_archive(context.provider.as_ref(), &child) {
                 Ok(kind) => {
@@ -3085,12 +3104,18 @@ fn try_list_dir_local(
                     if rec.is_dir || rec.is_reparse_surrogate {
                         return;
                     }
-                    if filters.content_negated && rec.size > context.content_scan_limit {
+                    let over_limit =
+                        filters.content_negated && rec.size > context.content_scan_limit;
+                    if over_limit || rec.is_online_only {
                         outcome.skips.push(Skip::new(
                             shared,
                             (outcome.hits.len(), 0),
                             || child.clone(),
-                            FindSkipReason::OverLimit,
+                            if over_limit {
+                                FindSkipReason::OverLimit
+                            } else {
+                                FindSkipReason::OnlineOnly
+                            },
                             None,
                         ));
                         return;
@@ -3828,6 +3853,13 @@ fn scan_file(
         return (target.path, ScanVerdict::Hit(None));
     };
     let negated = context.filters.content_negated;
+    // With an open folder at hand, the listing just said so itself.
+    if target.parent_handle.is_none() && context.provider.is_online_only(&target.path) {
+        return (
+            target.path,
+            ScanVerdict::Skip(FindSkipReason::OnlineOnly, None),
+        );
+    }
     context.shared.content_reads.fetch_add(1, Ordering::SeqCst);
     let opened_fast = match (target.parent_handle.take(), target.name_wide.take()) {
         (Some(parent), Some(name_wide)) => {

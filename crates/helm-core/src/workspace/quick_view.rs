@@ -21,12 +21,12 @@ impl Workspace {
         self.quick_view_session.as_ref()
     }
 
-    pub(crate) fn quick_view_password_error(&self) -> Option<&CoreError> {
-        self.quick_view_password_error.as_ref()
+    pub(crate) fn quick_view_refusal(&self) -> Option<&CoreError> {
+        self.quick_view_refusal.as_ref()
     }
 
     pub(super) fn retry_quick_view_after_unlock(&mut self, unlocked: &helm_vfs::VPath) {
-        let archive = match &self.quick_view_password_error {
+        let archive = match &self.quick_view_refusal {
             Some(CoreError::Vfs(
                 helm_vfs::VfsError::ArchivePasswordRequired { archive, .. }
                 | helm_vfs::VfsError::ArchivePasswordRejected { archive, .. },
@@ -123,7 +123,7 @@ impl Workspace {
         // Cancel an in-flight search before opening the replacement. Opening
         // a remote target may block, so the old worker must stop first.
         self.quick_view_session = None;
-        self.quick_view_password_error = None;
+        self.quick_view_refusal = None;
         self.quick_git.clear();
         if !self.quick_view_enabled {
             self.quick_view_folder = None;
@@ -137,17 +137,22 @@ impl Workspace {
             if self.active_tab_in_find_mode() {
                 self.ensure_archive_chain_mounted(&path)?;
             }
-            ViewerSession::open(self.vfs_provider(), path, ViewerOpenOptions::default())
+            let provider = self.vfs_provider();
+            if provider.is_online_only(&path) {
+                return Err(CoreError::OnlineOnly);
+            }
+            ViewerSession::open(provider, path, ViewerOpenOptions::default())
         })();
         match opened {
             Ok(session) => self.quick_view_session = Some(session),
             Err(
-                error @ CoreError::Vfs(
+                error @ (CoreError::Vfs(
                     helm_vfs::VfsError::ArchivePasswordRequired { .. }
                     | helm_vfs::VfsError::ArchivePasswordRejected { .. },
-                ),
+                )
+                | CoreError::OnlineOnly),
             ) => {
-                self.quick_view_password_error = Some(error);
+                self.quick_view_refusal = Some(error);
             }
             Err(_) => {}
         }
@@ -503,6 +508,46 @@ mod tests {
             .query_quick_view_text_window(0, 1)
             .expect_err("no preview");
         assert!(matches!(err, CoreError::NoViewerSession));
+    }
+
+    #[test]
+    fn quick_view_says_a_file_is_online_only_and_reads_nothing_until_f3() {
+        let vfs = Arc::new(
+            FakeVfs::builder()
+                .dir("/")
+                .file_with_content("/cloud.txt", "far away\n")
+                .file_with_content("/here.txt", "near\n")
+                .online_only("/cloud.txt")
+                .build(),
+        );
+        let mut table = MountTable::new();
+        table.mount(VPath::from_segments(Vec::new()), Arc::clone(&vfs) as _);
+        let mut ws = Workspace::new(table, vp("/"), vp("/")).expect("workspace");
+        for side in [PaneSide::Left, PaneSide::Right] {
+            wait_listing(ws.column(side).active().file().expect("file").session());
+        }
+        set_cursor_named(&mut ws, "cloud.txt");
+        ws.toggle_quick_view().expect("toggle on");
+
+        assert!(ws.quick_view_session().is_none());
+        assert!(matches!(
+            ws.quick_view_refusal(),
+            Some(CoreError::OnlineOnly)
+        ));
+        assert_eq!(vfs.call_count(helm_testkit::OpKind::Read), 0);
+
+        // F3 is asked for, so it reads the file.
+        let session = ViewerSession::open(
+            ws.vfs_provider(),
+            vp("/cloud.txt"),
+            ViewerOpenOptions::default(),
+        );
+        assert!(session.is_ok());
+
+        set_cursor_named(&mut ws, "here.txt");
+        ws.sync_quick_view();
+        assert!(ws.quick_view_session().is_some());
+        assert!(ws.quick_view_refusal().is_none());
     }
 
     #[test]

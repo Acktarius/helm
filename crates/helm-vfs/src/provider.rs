@@ -2417,6 +2417,15 @@ pub trait VfsProvider {
         unsupported("list")
     }
 
+    /// Whether reading the file at `path` would first download it from a cloud
+    /// service. Asked, right before the read, by everything that reads files
+    /// the user did not ask to open. A folder never is, nor is anything the
+    /// provider cannot tell.
+    fn is_online_only(&self, path: &VPath) -> bool {
+        let _ = path;
+        false
+    }
+
     /// Read metadata for a single node.
     ///
     /// # Errors

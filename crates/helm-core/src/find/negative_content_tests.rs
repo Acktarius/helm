@@ -305,6 +305,40 @@ fn not_contains_hits_only_files_read_completely_as_text_without_a_match() {
     }
 }
 
+/// A file kept online only is counted, named and never opened, whichever way
+/// its content was asked for. A search by name alone still finds it.
+#[test]
+fn online_only_files_are_skipped_and_not_opened() {
+    let fake = FakeVfs::builder()
+        .dir("/t")
+        .file_with_content("/t/cloud.txt", "needle")
+        .file_with_content("/t/cloud.zip", "PK")
+        .file_with_content("/t/here.txt", "needle")
+        .online_only("/t/cloud.txt")
+        .online_only("/t/cloud.zip")
+        .build();
+    let provider = Arc::new(fake);
+    for (negated, search_archives) in [(false, false), (true, false), (false, true)] {
+        let reads = provider.call_count(OpKind::Read);
+        let mut query = content_query("/t", negated);
+        query.filters.search_archives = search_archives;
+        let (hits, status) = run(Arc::clone(&provider) as _, query, FindOptions::default());
+        let want: &[&str] = if negated { &[] } else { &["/t/here.txt"] };
+        assert_eq!(hits, want, "{status}");
+        assert_eq!(status["coverage"]["skipped_online_only"], 2, "{status}");
+        assert_eq!(status["coverage"]["content_reads"], 1, "{status}");
+        assert_eq!(status["coverage"]["complete"], false, "{status}");
+        assert_eq!(provider.call_count(OpKind::Read) - reads, 1, "{status}");
+    }
+    let (hits, status) = run(
+        provider,
+        FindQuery::new(vp("/t"), "cloud", None),
+        FindOptions::default(),
+    );
+    assert_eq!(hits, ["/t/cloud.txt", "/t/cloud.zip"]);
+    assert_eq!(status["coverage"]["complete"], true, "{status}");
+}
+
 /// The verdict is the whole stream's, whatever the read size: a needle or a
 /// multi-byte character split across reads, invalid UTF-8 split across
 /// reads, and a sequence cut off at the end of the file.

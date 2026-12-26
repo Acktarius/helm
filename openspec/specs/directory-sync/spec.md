@@ -20,6 +20,10 @@ Helm SHALL expose `sync.start` to recursively compare left and right pane roots 
 - **WHEN** the right root contains an unreadable directory during `sync.start`
 - **THEN** that subtree is recorded as `Unreadable` and the scan completes truthfully without silently omitting it
 
+#### Scenario: Online-only files are not downloaded to be compared
+- **WHEN** `sync.start` runs with `by_content = true` and one side of a file is kept online only by a cloud service
+- **THEN** the entry is classified as `Unreadable` with that reason and the file is not opened, while a comparison by metadata classifies it as usual
+
 ### Requirement: Sync apply requires an explicit reviewed preview and never deletes after partial scans
 Before any file mutation, Helm SHALL compute a `SyncPlanPreview` containing exact copy, overwrite, delete, and unreadable-skip counts, known byte totals, and a `plan_digest`. `sync.apply` MUST require that `plan_digest` and execute every approved copy or deletion through ordinary `helm-ops` jobs honoring `ConflictPolicy` and cancellation. If the comparison scan was cancelled, truncated, or encountered unreadable entries on the source side, asymmetric deletions MUST be refused for affected paths.
 

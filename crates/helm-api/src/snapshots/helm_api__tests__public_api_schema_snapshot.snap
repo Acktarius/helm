@@ -2442,6 +2442,13 @@ expression: rendered
           ]
         },
         {
+          "description": "Quick View refused a file that a cloud service keeps online only: opening it would download it. `view.open` does that on request.",
+          "type": "string",
+          "enum": [
+            "OnlineOnly"
+          ]
+        },
+        {
           "description": "A viewer search literal was empty or contained a line break.",
           "type": "string",
           "enum": [
@@ -15454,6 +15461,13 @@ expression: rendered
           "format": "uint64",
           "minimum": 0.0
         },
+        "skipped_online_only": {
+          "description": "Content candidates a cloud service keeps online only: reading them would download them, so they are not opened. Incomplete coverage.",
+          "default": 0,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
         "skipped_over_limit": {
           "description": "Content candidates longer than [`FIND_CONTENT_SCAN_LIMIT_BYTES`] without a match in that many leading bytes (under `not_contains`: any whose listed size is past the limit, which is then not opened): never a hit. Incomplete coverage.",
           "default": 0,
@@ -17114,6 +17128,7 @@ expression: rendered
             "skipped_git_ignored": 0,
             "skipped_invalid_encoding": 0,
             "skipped_listing_failures": 0,
+            "skipped_online_only": 0,
             "skipped_over_limit": 0,
             "skipped_unknown_metadata": 0,
             "skipped_unreadable": 0
@@ -17690,6 +17705,13 @@ expression: rendered
           ]
         },
         {
+          "description": "Kept online only by a cloud service; not opened, because that would download it ([`FindCoverage::skipped_online_only`]).",
+          "type": "string",
+          "enum": [
+            "online_only"
+          ]
+        },
+        {
           "description": "A folder below a root could not be listed, or an entry of a searched folder could not be returned; the path is that folder, and its root is `partial` ([`FindCoverage::skipped_listing_failures`]).",
           "type": "string",
           "enum": [
@@ -17903,6 +17925,7 @@ expression: rendered
             "skipped_git_ignored": 0,
             "skipped_invalid_encoding": 0,
             "skipped_listing_failures": 0,
+            "skipped_online_only": 0,
             "skipped_over_limit": 0,
             "skipped_unknown_metadata": 0,
             "skipped_unreadable": 0

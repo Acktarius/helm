@@ -724,7 +724,9 @@ export function createFilePreviewController(deps: {
           searchErrorKind: kind,
         });
       } else {
-        commit({ ...state, error: message, errorKind: kind });
+        // Never the previous file's lines: nothing of this one was read.
+        const held = kind === "OnlineOnly" ? emptySnapshot(state.wrap) : state;
+        commit({ ...held, error: message, errorKind: kind });
       }
     }
   }

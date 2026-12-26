@@ -2264,7 +2264,9 @@ Open **Commands** with **Ctrl+P** on desktop or in the terminal.
   a newer file.
 - Choose **Two-way sync** or **Mirror left to right**. Mirroring can overwrite
   newer files on the right and delete right-only entries. Set **Compare by**
-  to **Content** to verify bytes even when size and date match. **Options**
+  to **Content** to verify bytes even when size and date match. Files kept
+  online only are then listed under **Issues** instead of being downloaded;
+  compare them by size and date. **Options**
   contains the file wildcard, **Ignore dates** and timestamp tolerance.
   Select **Compare** after changing settings. This starts a new comparison
   and clears row overrides.
@@ -2347,7 +2349,9 @@ to cancel active comparison work.
     with **Match case** and **Whole words**. "Do not contain" lists a file only
     after Helm has read all of it as text without finding the words; files it
     could not read that way (binary, not UTF-8, unreadable, over 1 GiB) are
-    skipped and counted, never listed as matches.
+    skipped and counted, never listed as matches. So are files that OneDrive,
+    iCloud Drive or Dropbox keeps online only: Helm does not download them to
+    search in them. Archives kept online only are not searched either.
   - *Entries* — **Files**, **Directories** or **All**, hidden entries included
     or left out, and **Search archives** (off by default) with **Max archive
     depth** (`1`–`8`, default `2`). When enabled (or via
@@ -2526,6 +2530,10 @@ to cancel active comparison work.
   **Shift+Enter** move through matches. Invalid or oversized patterns are
   reported before the search starts. **Ctrl+G** jumps to a one-based line.
 - **Ctrl+Q** opens Quick View in the inactive pane and follows the cursor.
+  A file kept online only (OneDrive, iCloud Drive, Dropbox) is not downloaded
+  just because the cursor is on it. Press **F3** to download and view it.
+  Thumbnails and image columns stay empty for such files. Linux does not mark
+  them, so Helm cannot tell them apart there.
   **Ctrl+Shift+Q** or the expand icon fills the Helm window with the current
   preview. **Left Alt+Enter** expands it directly from the file list if that
   shortcut is unassigned. **Alt+Enter** toggles its size in the preview.

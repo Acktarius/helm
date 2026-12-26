@@ -797,6 +797,10 @@ fn walk(
             };
             if item.metadata.as_ref().is_some_and(Metadata::is_symlink) {
                 item.issue = Some("Symbolic links are excluded from synchronization".into());
+            } else if safe_to_descend && options.by_content && provider.is_online_only(&leaf) {
+                item.issue = Some(
+                    "This file is online only. Comparing its content would download it".into(),
+                );
             } else if safe_to_descend && options.by_content && !is_dir {
                 let expected = item.metadata.as_ref().map_or(0, |m| m.size);
                 let hash = if let Some(bound) = &binding {
