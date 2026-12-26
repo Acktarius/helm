@@ -2865,7 +2865,9 @@ reasons and **Sign in** in Saved connections and Settings → General. A missing
 credential is an invitation, not an error. Deliberate Disconnect stays until you
 Connect again. SFTP can resume a byte-exact copy through its existing provider retry;
 **Stop retrying** is addressed by that attempt and names the affected jobs (ordinary
-job Cancel stays job-scoped). Flagged SMB rows offer an explicit OS remount and show
+job Cancel stays job-scoped). It also ends a connect that is already running. A server
+that accepts the connection but stays silent fails after 30 seconds, or after two
+minutes during sign-in. Flagged SMB rows offer an explicit OS remount and show
 the job's actual failed or attention state — they do not promise offset resume. Live
 reconnect/status chrome remains later work.
 

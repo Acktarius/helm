@@ -751,6 +751,19 @@ fn network_routes_disconnect_busy_then_retained_unavailable_has_no_file_jobs() {
     )
     .expect("left network");
     render(&mut app, 120, 36);
+    // The snapshots below must not differ by a listing that finishes in between.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !app.shell.with_workspace(|ws, _, _| {
+        ws.column(PaneSide::Right)
+            .active()
+            .file()
+            .expect("right file route")
+            .session()
+            .is_complete()
+    }) {
+        assert!(std::time::Instant::now() < deadline, "right listing");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     let before = app.workspace_snapshot().expect("before");
     let refusal = app.handle_key(KeyEvent::from(KeyCode::Char('x')));
     assert!(

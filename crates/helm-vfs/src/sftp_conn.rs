@@ -786,7 +786,9 @@ impl SftpConnection {
         ) {
             Ok(_) => {
                 state.stop_requested.store(true, Ordering::SeqCst);
-                state.stop_notify.notify_waiters();
+                // `notify_one` keeps the signal for an owner that is just about
+                // to wait; only the owner ever waits on it.
+                state.stop_notify.notify_one();
                 StopRetryOutcome::Stopped
             }
             Err(_) => {
@@ -925,8 +927,9 @@ impl SftpConnection {
     /// session first, then connects with the configured schedule, checking
     /// [`RetryState::stop_requested`] before every sleep, before every
     /// connect and right after a connect resolves — so Stop lands promptly
-    /// (interrupts a sleep via [`RetryState::stop_notify`]) and a connect
-    /// that only finishes after Stop is discarded, never published.
+    /// (interrupts a sleep or a running connect via
+    /// [`RetryState::stop_notify`]) and a connect that only finishes after
+    /// Stop is discarded, never published.
     async fn run_retry_loop(&self, state: &Arc<RetryState>) -> RetryOutcome {
         {
             let mut live = self.state.lock().await;
@@ -985,7 +988,11 @@ impl SftpConnection {
                 }
             }
 
-            match connect_sftp(self.opts.clone()).await {
+            let connected = tokio::select! {
+                connected = connect_sftp(self.opts.clone()) => connected,
+                () = state.stop_notify.notified() => return self.settle_stopped(),
+            };
+            match connected {
                 Ok(new_state) => {
                     // F2 fix (group-4 review): the old `stop_requested`
                     // boolean check and the session install below were two
@@ -1261,6 +1268,30 @@ pub fn verify_sftp_host(opts: &SftpConnectOptions) -> Result<()> {
     })
 }
 
+/// How long a server may take to greet us and agree on keys. Same as the FTP
+/// and WebDAV limit.
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 30 });
+/// How long signing in may take. Longer, because an SSH agent may ask the user
+/// to approve the key; OpenSSH servers give up after the same two minutes.
+const SIGN_IN_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 120 });
+
+/// The SSH library waits forever for a server that stops answering.
+async fn within<T>(
+    limit: Duration,
+    step: &str,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    match tokio::time::timeout(limit, work).await {
+        Ok(done) => done,
+        Err(_) => Err(VfsError::Other {
+            message: format!(
+                "SFTP {step} failed: no answer from the server for {} seconds",
+                limit.as_secs()
+            ),
+        }),
+    }
+}
+
 /// TCP connect, key exchange and the host-key decision; no authentication.
 async fn ssh_handshake(
     opts: &SftpConnectOptions,
@@ -1282,17 +1313,29 @@ async fn ssh_handshake(
         refusal: Arc::clone(&refusal),
     };
     let config = Arc::new(russh::client::Config::default());
-    russh::client::connect(config, (opts.host.as_str(), opts.port), handler)
-        .await
-        .map_err(|err| {
-            let taken = refusal.lock().unwrap_or_else(|e| e.into_inner()).take();
-            map_ssh_connect_err(err, &host, port, taken)
-        })
+    within(HANDSHAKE_LIMIT, "TCP/SSH connect", async {
+        russh::client::connect(config, (opts.host.as_str(), opts.port), handler)
+            .await
+            .map_err(|err| {
+                let taken = refusal.lock().unwrap_or_else(|e| e.into_inner()).take();
+                map_ssh_connect_err(err, &host, port, taken)
+            })
+    })
+    .await
 }
 
 async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpSessionState> {
     let links = Arc::<LinkFeatures>::default();
-    let mut ssh = ssh_handshake(&opts, links.clone()).await?;
+    let ssh = ssh_handshake(&opts, links.clone()).await?;
+    within(SIGN_IN_LIMIT, "sign-in", open_session(opts, ssh, links)).await
+}
+
+/// Authenticate and open the SFTP channel.
+async fn open_session(
+    opts: SftpConnectOptions,
+    mut ssh: russh::client::Handle<HostKeyHandler>,
+    links: Arc<LinkFeatures>,
+) -> Result<SftpSessionState> {
     let host = opts.host.clone();
     let port = opts.port;
 
@@ -2067,6 +2110,69 @@ mod tests {
                     .store(0, Ordering::SeqCst);
             }
         }
+    }
+
+    /// A server that accepts the connection and then never says a word.
+    fn silent_server() -> (TcpListener, SftpConnectOptions) {
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("bind");
+        let opts = SftpConnectOptions {
+            port: listener.local_addr().expect("addr").port(),
+            ..dead_port_opts()
+        };
+        (listener, opts)
+    }
+
+    /// F135: connecting to a server that accepts and then stays silent waited
+    /// forever, both before and during sign-in.
+    #[test]
+    fn a_silent_server_fails_the_connect_instead_of_hanging_it() {
+        let (_listener, never_greets) = silent_server();
+        let server = crate::sftp_fixture::FixtureServer::start(&[]);
+        let never_signs_in = SftpConnectOptions {
+            port: server.addr().port(),
+            username: crate::sftp_fixture::FIXTURE_SILENT_USER.to_owned(),
+            ..dead_port_opts()
+        };
+        let results = [never_greets, never_signs_in].map(|opts| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            thread::spawn(move || tx.send(SftpConnection::connect(opts).map(|_| ())));
+            rx
+        });
+        for rx in results {
+            let err = rx
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the connect must give up on its own")
+                .expect_err("a silent server is not a connection");
+            assert!(err.to_string().contains("no answer"), "{err}");
+        }
+    }
+
+    /// F135: Stop answered "stopped" while the caller stayed stuck in the
+    /// connect that was already running.
+    #[test]
+    fn stop_ends_a_connect_the_server_never_answers() {
+        let (_listener, opts) = silent_server();
+        let conn = Arc::new(
+            SftpConnection::disconnected_for_test(opts, SftpReconnectPolicy::default())
+                .expect("build disconnected handle"),
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        let owner = Arc::clone(&conn);
+        thread::spawn(move || tx.send(owner.reconnect_with_backoff()));
+        let attempt = loop {
+            if let Some(retry) = conn.observe_retry() {
+                break retry.attempt_id;
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+        // Long enough to be inside the connect; Stop must win at any point.
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(conn.stop_retry(attempt), StopRetryOutcome::Stopped);
+        let err = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("Stop must release the waiting caller")
+            .expect_err("a stopped retry is not a connection");
+        assert!(err.to_string().contains("stopped"), "{err}");
     }
 
     /// Task 3.4: Stop retrying by attempt id settles **every** waiter shared

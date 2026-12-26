@@ -609,6 +609,15 @@ fn alias_tui_native_picker_stale_retry_keeps_exact_current_child() {
                     .unwrap();
                 tabs
             });
+            // The snapshots below must not differ by a listing that finishes in between.
+            while !app.shell.with_workspace(|ws, _, _| {
+                ws.column(PaneSide::Right)
+                    .tabs()
+                    .iter()
+                    .all(|tab| tab.file().unwrap().session().is_complete())
+            }) {
+                std::thread::yield_now();
+            }
             open(&mut app, "@proj/native-");
             for _ in 0..10000 {
                 if screen(&mut app, 120, 32).contains("Complete:native-") {

@@ -906,6 +906,20 @@ fn sftp_fixture_disconnect_clients_kills_session_accept_loop_stays_up() {
     );
 }
 
+/// F135: a client arriving while the fixture stopped was accepted but never
+/// answered, so the test behind it hung.
+#[test]
+fn sftp_fixture_answers_nobody_once_it_has_stopped_accepting() {
+    for _ in 0..20 {
+        let server = FixtureServer::start(&[]);
+        server.stop_accepting();
+        assert!(
+            std::net::TcpStream::connect(server.addr()).is_err(),
+            "a stopped fixture must refuse connections"
+        );
+    }
+}
+
 /// Task 3.2: same `SftpProvider` reconnects after `disconnect_clients`.
 ///
 /// Connect → kill clients → next authenticated op on the *same* provider must
