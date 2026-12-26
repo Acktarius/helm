@@ -9516,7 +9516,9 @@ mod dispatch_tests {
                 selection_opacity: 100,
                 row_hover: true,
                 row_hover_color: helm_api::RowHoverColorChoice::Subtle,
-                file_icon_set: crate::settings::UiSettings::default().file_icon_set,
+                // The fixtures write a settings file, and a file without the
+                // key loads as Outline on every platform.
+                file_icon_set: helm_api::IconSet::Outline,
                 toolbar_icon_set: Default::default(),
                 folder_color: String::new(),
                 native_app_icons: true,

@@ -4061,11 +4061,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = SettingsStore::at(dir.path().join("settings.toml"));
         std::fs::write(store.path(), example).expect("write example fixture");
-        assert_eq!(store.load().expect("load example"), Settings::default());
+        // The example lists Outline; only new Windows profiles start with System.
+        let mut defaults = Settings::default();
+        defaults.ui.file_icon_set = helm_api::IconSet::Outline;
+        assert_eq!(store.load().expect("load example"), defaults);
 
-        store
-            .save(&Settings::default())
-            .expect("serialize defaults");
+        store.save(&defaults).expect("serialize defaults");
         let generated = std::fs::read_to_string(store.path()).expect("read defaults");
         let generated_doc: toml::Value = toml::from_str(&generated).expect("defaults are TOML");
         assert_eq!(

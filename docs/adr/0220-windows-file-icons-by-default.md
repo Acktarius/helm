@@ -44,6 +44,11 @@ that Total Commander finds, such as Calibre's for EPUB.
 Files look the same as in Explorer from the first start, and small icons are as
 sharp as Windows draws them.
 
+Opening a folder of 28 file types in a debug build on a busy PC showed its rows
+after 0.2 to 0.4 s with either set. The first time, System icons replaced the
+Outline ones within 1.0 to 2.2 s. The next folder with the same types had its
+icons as soon as its rows appeared.
+
 ### Negative
 
 The first folder with new file types briefly shows Outline icons before the

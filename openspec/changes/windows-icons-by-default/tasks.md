@@ -15,5 +15,5 @@
 
 ## 4. Product check and documentation
 
-- [ ] 4.1 Drive the built app on Windows with a new and an existing profile; measure icon arrival
+- [x] 4.1 Drive the built app on Windows with a new and an existing profile; measure icon arrival
 - [x] 4.2 Update the user guide, agent settings guide, settings example and decision record

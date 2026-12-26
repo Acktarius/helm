@@ -128,7 +128,7 @@ try {
   const fresh = await run("new-profile", 9341, null);
   const { cells, dpr } = fresh.first;
   const images = Object.entries(cells).filter(([, cell]) => cell.px);
-  check("a new profile shows Windows icons", images.length >= 20, { images: images.length, rows: Object.keys(cells).length });
+  check("a new profile shows Windows icons", images.length >= 20, { images: images.length, without: Object.keys(cells).filter((name) => !cells[name].px) });
   check("icons arrive at the size shown", images.every(([, cell]) => cell.px === Math.round(cell.shown * dpr)), { dpr, px: [...new Set(images.map(([, c]) => c.px))] });
   check("a program in the open-with list supplies the icon", !!cells["book.helmtestbook"]?.px, cells["book.helmtestbook"]);
   check("a type without any icon keeps Helm's artwork", cells["nothing.helmtestnone"]?.role === "file", cells["nothing.helmtestnone"]);
