@@ -164,8 +164,9 @@ fn exercise_handoff(action: &str) {
         "R13: cancellation must reach the exact Core intent before provider release"
     );
     if action == "quick-key" {
-        pump(&mut app, |app| app.dynamic_work.is_none());
-        assert!(right_or_left_has(&app, PaneSide::Left, "B-only.txt"));
+        pump(&mut app, |app| {
+            app.dynamic_work.is_none() && right_or_left_has(app, PaneSide::Left, "B-only.txt")
+        });
     } else {
         if matches!(action, "selection" | "capacity") {
             pump(&mut app, preview_ready);
@@ -272,8 +273,11 @@ fn exercise_handoff(action: &str) {
     assert!(!right_or_left_has(&app, PaneSide::Left, "A-only.txt"));
     if matches!(action, "selection" | "capacity") {
         app.handle_key(press(KeyCode::Enter, KeyModifiers::NONE));
-        pump(&mut app, |app| matches!(app.mode, crate::UiMode::Normal));
-        assert!(right_or_left_has(&app, PaneSide::Left, "B-only.txt"));
+        // The menu closes before the folder has finished loading.
+        pump(&mut app, |app| {
+            matches!(app.mode, crate::UiMode::Normal)
+                && right_or_left_has(app, PaneSide::Left, "B-only.txt")
+        });
         assert!(!right_or_left_has(&app, PaneSide::Left, "A-only.txt"));
     }
 }

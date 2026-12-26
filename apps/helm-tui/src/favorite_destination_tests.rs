@@ -49,12 +49,14 @@ fn fixture() -> (
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let complete = app.shell.with_workspace(|ws, _, _| {
-            ws.column(PaneSide::Left)
-                .active()
-                .file()
-                .unwrap()
-                .session()
-                .is_complete()
+            [PaneSide::Left, PaneSide::Right].into_iter().all(|side| {
+                ws.column(side)
+                    .active()
+                    .file()
+                    .unwrap()
+                    .session()
+                    .is_complete()
+            })
         });
         if complete {
             break;

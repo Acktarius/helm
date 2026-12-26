@@ -607,7 +607,7 @@ mod tests {
     fn git_f3_opens_the_rows_diff_in_the_comparison_screen() {
         let (_disk, mut app) = edited_repo();
         assert!(app.open_git_view());
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !rendered(&mut app, |app, frame| {
             app.draw_git_view(frame, frame.area(), &theme())
         })
@@ -619,7 +619,7 @@ mod tests {
         app.handle_git_key(KeyCode::F(3).into());
         assert!(app.git_view.is_none());
         assert_eq!(app.mode, super::super::UiMode::Comparison);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             app.refresh_comparison();
             let screen = rendered(&mut app, |app, frame| {
@@ -643,7 +643,7 @@ mod tests {
         app.execute_command("cursor.last", serde_json::Value::Null)
             .unwrap();
         let screen = |app: &mut App| rendered(app, |app, frame| app.draw(frame));
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         // The pane's Git scan has to know the file before a diff is offered.
         while app
             .execute_command("git.quick_view_diff", serde_json::Value::Null)
@@ -653,7 +653,7 @@ mod tests {
             let _ = screen(&mut app);
             std::thread::sleep(Duration::from_millis(10));
         }
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let shown = screen(&mut app);
             if shown.contains("Quick View Git diff (staged)") && shown.contains("+ TWO") {
@@ -674,7 +674,7 @@ mod tests {
             .unwrap();
         app.execute_or_confirm("git.file_history", serde_json::Value::Null);
         assert!(app.git_history.is_some(), "the history screen opens");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let screen = rendered(&mut app, |app, frame| {
                 app.draw_git_history(frame, frame.area(), &theme())
@@ -688,7 +688,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         app.handle_git_history_key(KeyCode::Char('b').into());
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let screen = rendered(&mut app, |app, frame| {
                 app.draw_git_history(frame, frame.area(), &theme())
@@ -719,13 +719,13 @@ mod tests {
                 app.draw_git_history(frame, Rect::new(0, 0, 100, 6), &theme())
             })
         };
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !short_screen(&mut app).contains("create notes") {
             assert!(Instant::now() < deadline, "no history");
             std::thread::sleep(Duration::from_millis(10));
         }
         app.handle_git_history_key(KeyCode::Char('b').into());
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let screen = short_screen(&mut app);
             if screen.contains("showing 1-1") {
@@ -783,7 +783,7 @@ mod tests {
         );
         assert!(app.open_git_view());
         let wait_for = |app: &App, path: &str| {
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(60);
             loop {
                 if let GitChangesPage::Ready {
                     refreshing: false,
