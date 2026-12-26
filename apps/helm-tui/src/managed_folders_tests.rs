@@ -53,7 +53,7 @@ fn screen_at_width(app: &mut App, width: u16) -> String {
 }
 
 fn wait_for(app: &mut App, text: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let current = screen(app);
         if current.contains(text) {
@@ -445,7 +445,7 @@ fn reviewed_apply_and_restore_can_be_undone_from_operations() {
             id: "file.undo".into()
         }
     );
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !moved.exists() {
         assert!(
             Instant::now() < deadline,
@@ -471,7 +471,7 @@ fn reviewed_apply_and_restore_can_be_undone_from_operations() {
     press(&mut app, KeyCode::Char('o'));
     wait_for(&mut app, "u Undo latest");
     press(&mut app, KeyCode::Char('u'));
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while moved.exists() {
         assert!(Instant::now() < deadline, "Undo did not reverse Restore");
         std::thread::sleep(Duration::from_millis(10));

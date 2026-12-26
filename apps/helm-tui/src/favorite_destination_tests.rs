@@ -264,7 +264,11 @@ fn group8_picker_records_current_chosen_set_only_when_action_is_taken() {
     // Both copies are published by the queue; under load the recorded
     // transfer can land after the later one, so wait for both.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !(out.join("later").exists() && out.join("chosen").exists()) {
+    // Readable, not just present: the copy may still hold the new file open.
+    while !["later", "chosen"]
+        .iter()
+        .all(|name| std::fs::read(out.join(name)).is_ok())
+    {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(2));
     }

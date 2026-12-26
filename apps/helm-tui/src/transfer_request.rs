@@ -415,6 +415,21 @@ impl App {
                         "The source location changed. Reopen Favorites to choose it again.".into(),
                     ));
                 }
+                let QueryResult::TransferDestination(resolved) = handle_query(
+                    Some(ws),
+                    reg,
+                    km,
+                    Query::ResolveTransferDestination { query: args },
+                )?
+                else {
+                    return Err(api_internal("expected destination".into()));
+                };
+                let destination = match &displayed_alias {
+                    Some(alias) => alias.text.clone(),
+                    None => destination_text(&resolved.destination).map_err(api_internal)?,
+                };
+                // Read last: a folder that changes while the destination resolves
+                // would make an earlier reading out of date and refuse the copy.
                 let window = query_list_window(
                     ws,
                     reg,
@@ -428,19 +443,6 @@ impl App {
                     tab: context.source.tab,
                     generation: window.generation,
                     fallback_index: window.cursor_index,
-                };
-                let QueryResult::TransferDestination(resolved) = handle_query(
-                    Some(ws),
-                    reg,
-                    km,
-                    Query::ResolveTransferDestination { query: args },
-                )?
-                else {
-                    return Err(api_internal("expected destination".into()));
-                };
-                let destination = match &displayed_alias {
-                    Some(alias) => alias.text.clone(),
-                    None => destination_text(&resolved.destination).map_err(api_internal)?,
                 };
                 ws.prepare_recorded_transfer(
                     operation,

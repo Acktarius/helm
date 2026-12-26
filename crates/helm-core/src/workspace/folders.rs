@@ -1064,6 +1064,15 @@ impl Workspace {
             saved.share.hash(&mut hash);
         }
         let mut locations = self.cached_locations_with_access();
+        // Rows only depend on where saved connections are mounted. A local drive,
+        // managed folder or Git worktree that appears must not outdate them.
+        locations.retain(|(location, _)| {
+            location.smb_identity.is_some()
+                || matches!(
+                    location.kind,
+                    crate::LocationKind::Network | crate::LocationKind::Remote
+                )
+        });
         locations.sort_by(|a, b| a.0.id.cmp(&b.0.id));
         for (location, access) in locations {
             location.id.hash(&mut hash);
@@ -2363,9 +2372,24 @@ mod destination_tests {
         host: &str,
         access: helm_platform::drives::DriveAccess,
     ) {
-        use helm_platform::drives::{
-            DriveCache, DriveEntry, DriveProbe, DriveSnapshot, SmbIdentity, VolumeKind,
-        };
+        use helm_platform::drives::{SmbIdentity, VolumeKind};
+        cache_drive(
+            workspace,
+            root,
+            VolumeKind::Network,
+            access,
+            SmbIdentity::new(host, "Team"),
+        );
+    }
+
+    fn cache_drive(
+        workspace: &mut Workspace,
+        root: &str,
+        kind: helm_platform::drives::VolumeKind,
+        access: helm_platform::drives::DriveAccess,
+        smb_identity: Option<helm_platform::drives::SmbIdentity>,
+    ) {
+        use helm_platform::drives::{DriveCache, DriveEntry, DriveProbe, DriveSnapshot};
         struct Fixed(DriveSnapshot);
         impl DriveProbe for Fixed {
             fn probe(&self) -> DriveSnapshot {
@@ -2376,17 +2400,57 @@ mod destination_tests {
             entries: vec![DriveEntry {
                 root: root.into(),
                 label: "Team".into(),
-                kind: VolumeKind::Network,
+                kind,
                 media: helm_platform::drives::MediaKind::Unknown,
                 access,
                 total_bytes: None,
                 available_bytes: None,
-                smb_identity: SmbIdentity::new(host, "Team"),
+                smb_identity,
             }],
             errors: vec![],
         })));
         drives.read();
         workspace.set_drive_cache(drives);
+    }
+
+    /// F136: a USB stick, or the drive list landing after startup, made the
+    /// shown rows out of date, so Copy to a favorite was refused with "The
+    /// captured folder tab closed, moved, or navigated".
+    #[test]
+    fn a_local_drive_appearing_does_not_outdate_the_shown_favorites() {
+        use helm_platform::drives::{DriveAccess, VolumeKind};
+        let (mut workspace, _, _) = smb_workspace();
+        seed_destination(
+            &mut workspace,
+            crate::favorite_local_target(&VPath::parse("/team").expect("path")),
+        );
+        let query = FolderSearchArgs {
+            source: FolderSearchSource::Favorites,
+            text: "Team".into(),
+            generation: 7,
+            ..Default::default()
+        };
+        let shown = workspace
+            .cached_folder_search(query.clone())
+            .expect("shown rows");
+        cache_drive(
+            &mut workspace,
+            "/usb",
+            VolumeKind::Local,
+            DriveAccess::Reachable,
+            None,
+        );
+        workspace
+            .resolve_transfer_destination(helm_api::FolderDestinationArgs {
+                input: helm_api::FolderDestinationInput::SearchResult {
+                    id: shown.rows[0].id.clone(),
+                    query,
+                    revision: shown.revision,
+                },
+                context: None,
+                generation: 7,
+            })
+            .expect("the shown row is still current");
     }
 
     #[test]
