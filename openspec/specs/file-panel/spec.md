@@ -530,11 +530,15 @@ stopped.
 ### Requirement: Deferred bounded file-type icons
 For the System set, the following native resolution requirements apply. For other sets Helm SHALL use scalable file and folder artwork in all layouts without requesting ordinary system type icons. Actual previews and link indicators keep precedence. The native application override SHALL be optional and restricted to eligible local entries. A folder color overrides the standard folder art.
 
-With System selected, file rows SHALL show an immediate generic icon and enrich it with the system
-icon theme's artwork for the file's type, falling back to Helm's bundled
-file-type artwork whenever the theme has no icon for that type (including when
-the platform returns only a generic unassociated-file sheet) or themed
-resolution is unavailable.
+With System selected, file rows SHALL show Helm's Outline artwork immediately and replace it with the system
+icon theme's artwork for the file's type. They SHALL keep the Outline artwork
+whenever the theme has no icon for that type (including when the platform
+returns only a generic unassociated-file sheet) or themed resolution is
+unavailable.
+
+Panes SHALL request icons at the physical pixel size a row displays, from the
+icon size setting and the current display scale, and SHALL request again when
+either changes. An image drawn for another size MUST NOT be shown in its place.
 
 For ordinary file types, resolution SHALL use only names and kinds already
 present in bounded listing windows, coalesce duplicate types, bound cache and
@@ -627,6 +631,10 @@ MUST NOT be presented to the user as an error.
 #### Scenario: Large fallback artwork
 - **WHEN** an image preview is unavailable in a tile
 - **THEN** the selected pack supplies scalable artwork without enlarging a small system bitmap
+
+#### Scenario: Display scale or icon size changes
+- **WHEN** the display scale or the icon size setting changes while a request for the old size is still pending
+- **THEN** the pane requests the visible types at the new size and ignores the late answer
 
 ### Requirement: Extension column reuses loaded names and existing sort
 Panes SHALL show Name, Ext, Size, and Modified columns with aligned headers and cells. For files the extension SHALL be the suffix after the last non-leading dot, and Name SHALL display the filename without that suffix while the Ext column shows it beside it (Total Commander; UX-23, 2026-11-21 — this supersedes the approved images' full-filename Name cell); directories and dotfiles without another dot SHALL retain their full name and an empty extension. Full filenames SHALL remain accessible and authoritative for paths, filters, selection, and activation. Ext sorting SHALL use existing core `SortKey::Ext`, with no extra I/O, listing fields, or full-list frontend processing. The active column's sort caret SHALL sit directly after its label (`Name ↑`). A Modified cell too narrow for the full date SHALL show a compact form — `06 Sep 13:22` for the current year, `06 Sep 2025` otherwise — rather than cutting the time. The Ext, Size and Modified columns SHALL be resizable by dragging their left header edge (Name takes the remainder); one set of widths SHALL apply to both panes and SHALL persist through core's typed `ui.column_widths` setting when a drag completes. A press on a column edge MUST NOT sort.

@@ -22,3 +22,7 @@ New Windows users coming from Explorer or Total Commander recognize files by the
 ## Impact
 
 `helm-platform`, `helm-core` settings, the desktop panes and icon preview, CLI default output, user documentation. No API or schema change, no new dependency, no listing work.
+
+## Decision record
+
+This change is recorded as ADR-0220 (docs/adr/0220-windows-file-icons-by-default.md).
