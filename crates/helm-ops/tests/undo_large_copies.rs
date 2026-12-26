@@ -290,3 +290,94 @@ fn after_an_undone_rename_the_copy_is_undone_or_refused_but_never_guessed() {
         }
     }
 }
+
+/// F134: putting a replaced file back renames it, which moves the change time
+/// that the step before the overwrite remembers.
+#[test]
+fn every_copy_over_the_same_files_can_be_undone_in_turn() {
+    let names = ["1000.bin", "65536.bin", "200000.bin", "folder"].map(String::from);
+    let write_all = |disk: &Disk, byte| {
+        fs::create_dir_all(disk.at("from/folder")).expect("folder");
+        for size in [1_000, 65_536, 200_000] {
+            write(disk.at(&format!("from/{size}.bin")), byte, size);
+            write(disk.at(&format!("from/folder/{size}.bin")), byte, size);
+        }
+    };
+    // One at a time and all together: the engine groups them differently.
+    for (name, group) in [(&names[2], 2..3), (&names[3], 0..4)] {
+        for last_moves in [false, true] {
+            let Some(disk) = Disk::new() else { return };
+            for byte in [b'1', b'2', b'3'] {
+                write_all(&disk, byte);
+                if byte == b'3' && last_moves {
+                    disk.run(JobRequest::Move {
+                        sources: names[group.clone()]
+                            .iter()
+                            .map(|n| vp(&format!("/from/{n}")))
+                            .collect(),
+                        destination: vp("/to"),
+                    });
+                } else {
+                    disk.copy(&names[group.clone()]);
+                }
+            }
+            for byte in [b'2', b'1'] {
+                disk.undo();
+                let file = match name.as_str() {
+                    "folder" => disk.at("to/folder/200000.bin"),
+                    file => disk.at("to").join(file),
+                };
+                let old = fs::read(file).expect("the version before");
+                assert!(old.len() == 200_000 && old.iter().all(|&b| b == byte));
+            }
+            disk.undo();
+            assert_eq!(disk.names_in("to"), Vec::<String>::new());
+        }
+    }
+}
+
+/// F134: nothing is read for it, so no limit on reading applies.
+#[test]
+fn a_huge_copy_can_be_undone_after_an_undone_overwrite() {
+    let Some(disk) = Disk::new() else { return };
+    let source = fs::File::create(disk.at("from/f.bin")).expect("source");
+    source.set_len(64 * 1024 * 1024 + 1).expect("size");
+    drop(source);
+    disk.copy(&["f.bin".into()]);
+    disk.copy(&["f.bin".into()]);
+    disk.undo();
+    assert_eq!(disk.names_in("to"), ["f.bin"]);
+    disk.undo();
+    assert_eq!(disk.names_in("to"), Vec::<String>::new());
+}
+
+/// F134: only a file that is still what the older copy wrote is carried over.
+#[test]
+fn an_edit_around_an_undone_overwrite_is_never_undone_away() {
+    for size in [1_000, 200_000] {
+        for edited_first in [false, true] {
+            let Some(disk) = Disk::new() else { return };
+            let target = disk.at("to/f.bin");
+            let edit = || {
+                let date = fs::metadata(&target).and_then(|m| m.modified());
+                write(target.clone(), b'e', size);
+                let file = fs::File::options().write(true).open(&target);
+                file.expect("open")
+                    .set_modified(date.expect("date"))
+                    .expect("same date");
+            };
+            write(disk.at("from/f.bin"), b'n', size);
+            disk.copy(&["f.bin".into()]);
+            if edited_first {
+                edit();
+            }
+            disk.copy(&["f.bin".into()]);
+            disk.undo();
+            if !edited_first {
+                edit();
+            }
+            disk.undo_is_refused();
+            assert_eq!(fs::read(&target).expect("kept")[0], b'e');
+        }
+    }
+}

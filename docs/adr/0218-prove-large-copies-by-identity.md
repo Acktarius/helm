@@ -18,13 +18,14 @@ Helm sees the content only of files up to 64 KiB. Larger ones are copied by the 
 3. **The proof describes the file Helm wrote.** Its identity is taken under the private staging name and compared again under the final name. Everything but the change time, which the rename moves, must be the same.
 4. **On Windows nobody may be writing.** NTFS may settle the times of a file only when its writer closes it. Identity is therefore only read through a handle that excludes writers. A file somebody has open for writing gets no proof, and Undo leaves it alone.
 5. **Moving or trashing a large copy stays quick.** Undo can keep an older copy step usable after a later rename or Trash step is undone, by reading the file before and after. One operation reads at most 64 MiB of files above 64 KiB for that. Beyond it the older step is refused.
+6. **Overwriting reads nothing extra.** When a file that an older step wrote is overwritten, Helm only checks that step's proof and notes the file's size and date. The backup goes back only as the very same file with the same size and exact modification time, and it lay hidden in between, so its content is not compared. After the undo the older step gets a new proof by identity, whatever the size of the file (finding F134).
 
 ## Alternatives considered
 
 - **Hash large files while copying.** Helm would have to give up the system's own copy, and read the whole copy again before each undo.
 - **Hash large files after copying.** Reads every copied byte a second time for an undo that hardly ever comes.
 - **Use the relocation token of moves** (volume, file ID, creation time). It survives edits on purpose, so Undo would delete an edited copy.
-- **Carry the older step over a rename by file ID, size and date.** An edit that keeps size and date would then be lost.
+- **Carry the older step over a rename by file ID, size and date.** An edit that keeps size and date would then be lost. A backup is different: nobody works in a hidden file (point 6).
 
 ## Consequences
 

@@ -516,6 +516,10 @@ impl<'de> Deserialize<'de> for UndoEffect {
 /// `relocation_identity` for relocations) proves the entry was never modified
 /// in the meantime so the older receipt's [`MutationProof`] can be refreshed
 /// safely without weakening proof enforcement.
+///
+/// The same goes for a file that a later step overwrote and Undo put back. Its
+/// backup already vouches for the content, so there `content_digest` covers
+/// only size and modification time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreservedTargetGuard {
     pub target: EffectPath,

@@ -120,6 +120,10 @@ The local provider SHALL claim strong mutation proofs, undo backups and guarded 
 - **WHEN** a user copies files, then trashes or renames one of those untouched files, then invokes global undo twice
 - **THEN** the first undo restores or relocates the file back and refreshes the older copy receipt's proof only after verifying the entry's content and stable metadata remained identical, and the second undo reverses the copy cleanly; if the user edited the file before or after trashing/renaming it, the second undo MUST still refuse with stale state and preserve the user's edits; files above 64 KiB are read for this only up to 64 MiB per operation, beyond which the second undo refuses
 
+#### Scenario: Copies over the same files are undone in turn
+- **WHEN** the user copies files, copies them again over the first copies, and undoes twice
+- **THEN** the first undo puts the earlier versions back and refreshes the older copy receipt's proof only while they are still the files the backups held, and the second undo removes them; a version edited before the overwrite or after the first undo is kept and the second undo is refused
+
 #### Scenario: Copies of any size are undoable
 - **WHEN** a copy of files above 64 KiB, new or replacing others, completes on local NTFS or Linux and the user invokes global undo
 - **THEN** new copies are removed and replaced files come back, without reading the copies

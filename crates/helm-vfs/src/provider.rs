@@ -2653,6 +2653,12 @@ pub trait VfsProvider {
         unsupported("capture_mutation_proof")
     }
 
+    /// [`Self::capture_mutation_proof`] of a file whose content the caller has
+    /// reason to trust, without reading it where the provider can.
+    fn capture_identity_proof(&self, path: &VPath) -> Result<MutationProof> {
+        self.capture_mutation_proof(path)
+    }
+
     /// Capture a bounded provider token that follows one entry across rename.
     ///
     /// The token must stay stable when the entry's content changes. Providers

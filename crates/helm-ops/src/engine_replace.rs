@@ -69,6 +69,8 @@ pub(super) fn replace(
     }
 
     record(shared, BackupCheckpoint::Owned, &occupied)?;
+    let targets: Vec<_> = occupied.iter().map(|(c, ..)| c.target.clone()).collect();
+    engine_undo::guard_replaced(shared, JobId::new(id), &targets);
     let entries: Vec<_> = occupied
         .iter()
         .map(|(candidate, ownership, _)| (candidate.target, ownership.tag()))

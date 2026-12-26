@@ -184,7 +184,27 @@ pub(super) fn measure_backup(
         .ok()?
         .size;
     note_backup_size(shared, ownership, bytes);
+    guard_replaced(
+        shared,
+        ownership.source_job_id(),
+        &[ownership.destination().path().clone()],
+    );
     Some(bytes)
+}
+
+/// Remember which files that job `id` is about to replace are still what an
+/// older step wrote, so that undoing this job keeps the older step usable
+/// (F134). Call it while they are in place.
+pub(super) fn guard_replaced(shared: &Shared, id: JobId, targets: &[VPath]) {
+    let guards = capture_guards(shared, targets, &mut |path| {
+        backed_up_digest(&*shared.provider, path)
+    });
+    if guards.is_empty() {
+        return;
+    }
+    if let Some(record) = lock(&shared.jobs).get_mut(&id.get()) {
+        record.undo_facts.preserved_targets.extend(guards);
+    }
 }
 
 pub(super) fn note_backup_size(shared: &Shared, ownership: &BackupOwnership, bytes: u64) {
@@ -335,6 +355,21 @@ const PRESERVE_FREE_BYTES: u64 = 64 * 1024;
 /// to Trash right after copying it must not take as long as reading it.
 const PRESERVE_READ_BUDGET: u64 = 64 * 1024 * 1024;
 
+/// What names a file that an overwrite backup held. Its content needs no
+/// reading: the backup goes back only as the very file that was set aside, with
+/// its size and exact modification time. This one notices a change after that.
+fn backed_up_digest(provider: &dyn VfsProvider, path: &VPath) -> Option<[u8; 32]> {
+    let meta = provider.metadata_no_follow(path).ok()?;
+    if meta.file_type != FileType::File {
+        return None;
+    }
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(b"helm-ops-backed-up-target-v1\0");
+    hasher.update(&meta.size.to_le_bytes());
+    hasher.update(&meta.mtime?.to_le_bytes());
+    Some(hasher.finalize())
+}
+
 /// Compute a strong digest of a non-directory entry's content and stable
 /// metadata (everything except OS `ctime`/`ChangeTime`).
 ///
@@ -415,6 +450,25 @@ pub(super) fn capture_preserved_guards_for_paths(
     shared: &Shared,
     touched_paths: &[VPath],
 ) -> Vec<PreservedTargetGuard> {
+    let mut budget = PRESERVE_READ_BUDGET;
+    let mut guards = capture_guards(shared, touched_paths, &mut |path| {
+        compute_preserved_digest(&*shared.provider, path, &mut budget)
+    });
+    for guard in &mut guards {
+        guard.relocation_identity = shared
+            .provider
+            .capture_relocation_identity(guard.target.path())
+            .ok()
+            .and_then(|token| RelocationIdentity::new(token).ok());
+    }
+    guards
+}
+
+fn capture_guards(
+    shared: &Shared,
+    touched_paths: &[VPath],
+    digest: &mut dyn FnMut(&VPath) -> Option<[u8; 32]>,
+) -> Vec<PreservedTargetGuard> {
     if touched_paths.is_empty() {
         return Vec::new();
     }
@@ -427,7 +481,6 @@ pub(super) fn capture_preserved_guards_for_paths(
     }
 
     let mut guards = Vec::new();
-    let mut budget = PRESERVE_READ_BUDGET;
     for (target, prior_proof) in candidates {
         if shared
             .provider
@@ -436,21 +489,14 @@ pub(super) fn capture_preserved_guards_for_paths(
         {
             continue;
         }
-        let Some(content_digest) =
-            compute_preserved_digest(&*shared.provider, target.path(), &mut budget)
-        else {
+        let Some(content_digest) = digest(target.path()) else {
             continue;
         };
-        let relocation_identity = shared
-            .provider
-            .capture_relocation_identity(target.path())
-            .ok()
-            .and_then(|token| RelocationIdentity::new(token).ok());
         guards.push(PreservedTargetGuard {
             target,
             prior_proof,
             content_digest,
-            relocation_identity,
+            relocation_identity: None,
         });
     }
     guards
@@ -469,8 +515,13 @@ pub(super) fn refresh_preserved_targets_after_undo(shared: &Arc<Shared>, undone:
     > = std::collections::HashMap::new();
     let mut budget = PRESERVE_READ_BUDGET;
     for guard in undone.preserved_targets() {
-        if compute_preserved_digest(&*shared.provider, guard.target.path(), &mut budget)
-            != Some(guard.content_digest)
+        let (provider, path) = (&*shared.provider, guard.target.path());
+        // Taken first: whoever edits the file after this fails the proof, and
+        // whoever did before fails the digest.
+        let identity = provider.capture_identity_proof(path);
+        let backed_up = backed_up_digest(provider, path) == Some(guard.content_digest);
+        if !backed_up
+            && compute_preserved_digest(provider, path, &mut budget) != Some(guard.content_digest)
         {
             continue;
         }
@@ -487,7 +538,12 @@ pub(super) fn refresh_preserved_targets_after_undo(shared: &Arc<Shared>, undone:
                 }
             }
         }
-        let Ok(fresh_proof) = shared.provider.capture_mutation_proof(guard.target.path()) else {
+        let fresh_proof = if backed_up {
+            identity
+        } else {
+            provider.capture_mutation_proof(path)
+        };
+        let Ok(fresh_proof) = fresh_proof else {
             continue;
         };
         if fresh_proof != guard.prior_proof {

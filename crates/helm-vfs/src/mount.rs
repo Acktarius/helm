@@ -1368,6 +1368,11 @@ impl VfsProvider for MountedProvider {
         provider.capture_mutation_proof(&relative)
     }
 
+    fn capture_identity_proof(&self, path: &VPath) -> Result<crate::provider::MutationProof> {
+        let (provider, relative) = self.route_for_proof(path, "capture_identity_proof")?;
+        provider.capture_identity_proof(&relative)
+    }
+
     fn capture_relocation_identity(&self, path: &VPath) -> Result<String> {
         let (provider, relative) = self.route(path)?;
         provider.capture_relocation_identity(&relative)

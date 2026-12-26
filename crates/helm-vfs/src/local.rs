@@ -4095,6 +4095,16 @@ impl VfsProvider for LocalProvider {
         Ok(proof)
     }
 
+    fn capture_identity_proof(&self, path: &VPath) -> Result<MutationProof> {
+        let bound_root = self.bind_root()?;
+        let real = bound_root.resolve(path)?;
+        crate::local_undo::staged_identity(&real)
+            .and_then(|file| file.published_proof(&real, path, &bound_root))
+            .ok_or(VfsError::Unsupported {
+                op: "capture_identity_proof",
+            })
+    }
+
     fn capture_relocation_identity(&self, path: &VPath) -> Result<String> {
         #[cfg(target_os = "linux")]
         {
