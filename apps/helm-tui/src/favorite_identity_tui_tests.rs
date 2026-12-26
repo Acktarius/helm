@@ -190,17 +190,20 @@ fn f7_picker_updates_through_original_offer_and_lists_candidate() {
     );
     let snapshot = app.workspace_snapshot().unwrap();
     let pane = pane_snapshot(&snapshot, helm_api::PaneSide::Left);
-    let listing = app.shell.with_workspace(|ws, r, k| {
-        query_list_window(
-            ws,
-            r,
-            k,
-            pane.active_tab,
-            &WindowRequest { offset: 0, len: 64 },
-        )
-        .unwrap()
+    // The folder is open before all of it is listed.
+    until(|| {
+        let listing = app.shell.with_workspace(|ws, r, k| {
+            query_list_window(
+                ws,
+                r,
+                k,
+                pane.active_tab,
+                &WindowRequest { offset: 0, len: 64 },
+            )
+            .unwrap()
+        });
+        listing.rows.iter().any(|row| row.name == "witness.txt")
     });
-    assert!(listing.rows.iter().any(|row| row.name == "witness.txt"));
     assert!(
         fake.resolve_count() >= 2,
         "confirmation must freshly verify identity"
