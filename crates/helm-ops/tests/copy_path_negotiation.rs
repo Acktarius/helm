@@ -218,7 +218,7 @@ fn durable_copy_without_strong_proof_support_keeps_fast_path_and_arms_barrier() 
 }
 
 #[test]
-fn large_durable_local_copy_keeps_native_path_and_arms_honest_barrier() {
+fn large_durable_local_copy_asks_for_a_proof() {
     let root = tempfile::tempdir().expect("local root");
     let bytes = vec![0x5a; 64 * 1024 + 1];
     std::fs::write(root.path().join("source.bin"), &bytes).expect("source");
@@ -254,17 +254,15 @@ fn large_durable_local_copy_keeps_native_path_and_arms_honest_barrier() {
             .lock()
             .expect("proof demands")
             .as_slice(),
-        &[false],
-        "a large durable copy must keep the native provider path"
+        &[true],
+        "a large durable copy must be undoable like a small one"
     );
     assert_eq!(
         std::fs::read(root.path().join("destination/source.bin")).expect("output"),
         bytes
     );
-    assert!(matches!(
-        engine.undo_status(),
-        EngineUndoStatus::Unavailable(_)
-    ));
+    #[cfg(any(target_os = "linux", windows))]
+    assert!(matches!(engine.undo_status(), EngineUndoStatus::Ready(_)));
 }
 
 #[test]
@@ -299,19 +297,14 @@ fn force_generic_flag_uses_generic_even_when_fast_advertised() {
     );
 }
 
-/// A small file's undo proof comes from the native path itself.
+/// The undo proof comes from the native path itself, whatever the size: a
+/// copy is never made slower for the sake of Undo.
 #[test]
 #[cfg(any(target_os = "linux", windows))]
-fn proof_required_small_local_copy_proves_itself_on_the_native_path() {
+fn proof_required_local_copy_proves_itself_on_the_native_path() {
     assert_proof_required_copy(64 * 1024, CopyPathKind::Fast);
-}
-
-/// One byte more and the native path cannot prove it: the copy must switch to
-/// the proof-producing stream before anything is published.
-#[test]
-#[cfg(any(target_os = "linux", windows))]
-fn proof_required_local_copy_negotiates_generic_streaming_before_publication() {
-    assert_proof_required_copy(64 * 1024 + 1, CopyPathKind::FallbackAfterFast);
+    assert_proof_required_copy(64 * 1024 + 1, CopyPathKind::Fast);
+    assert_proof_required_copy(2 * 1024 * 1024, CopyPathKind::Fast);
 }
 
 #[cfg(any(target_os = "linux", windows))]

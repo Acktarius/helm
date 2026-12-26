@@ -55,14 +55,15 @@ pub(crate) const SMALL_FILE_READ_WRITE_MAX_BYTES: u64 = 64 * 1024;
 
 /// Largest file eligible for proof-producing small-file fast copy (single
 /// source open + reusable thread-local buffer + inline BLAKE3 hash + staged
-/// publish). Matches `UNDO_PROOF_STREAM_LIMIT_BYTES` (64 KiB); larger files
-/// with `require_proof` fall back to streaming so RAM stays bounded.
+/// publish). Larger files are copied natively and proved by their identity
+/// instead ([`crate::local_undo::StagedIdentity`]), so no copy is ever slower
+/// or read again for the sake of Undo.
 pub(crate) const SMALL_FILE_PROOF_MAX_BYTES: u64 = 64 * 1024;
 
 /// Largest new file a batch writes under its own name in one go. On Windows
 /// that beats `CopyFileExW` plus a rename well past the small files; those
 /// above [`SMALL_FILE_PROOF_MAX_BYTES`] must have nothing besides their bytes
-/// ([`helm_platform::locked_file::is_plain`]), and get no undo proof.
+/// ([`helm_platform::locked_file::is_plain`]), and are proved by identity.
 const WHOLE_FILE_MAX_BYTES: u64 = if cfg!(windows) { 256 * 1024 } else { 64 * 1024 };
 
 #[cfg(windows)]
@@ -232,7 +233,7 @@ pub(crate) fn fast_copy_local(
     );
 
     if opts.require_proof {
-        return fast_copy_small_with_proof(
+        let small = fast_copy_small_with_proof(
             source_os,
             &staging,
             dest_os,
@@ -241,12 +242,21 @@ pub(crate) fn fast_copy_local(
             mutation_lock,
             bound_root,
             on_segment,
-        );
+        )?;
+        if let Some(report) = small {
+            return Ok(report);
+        }
     }
 
     let result = fast_copy_into_staging(source_os, &staging, dest_vpath, on_segment);
     match result {
-        Ok(report) => {
+        Ok(mut report) => {
+            // Elsewhere than on Windows a folder above that became a link
+            // before the rename can be noticed only by looking twice.
+            let staged = (opts.require_proof
+                && (cfg!(windows) || bound_root.strong_path_supported(dest_vpath)))
+            .then(|| crate::local_undo::staged_identity(&staging))
+            .flatten();
             publish_staged(
                 &staging,
                 dest_os,
@@ -255,6 +265,8 @@ pub(crate) fn fast_copy_local(
                 mutation_lock,
                 bound_root,
             )?;
+            report.proof =
+                staged.and_then(|staged| staged.published_proof(dest_os, dest_vpath, bound_root));
             Ok(report)
         }
         Err(err) => {
@@ -264,6 +276,7 @@ pub(crate) fn fast_copy_local(
     }
 }
 
+/// `None` for a file above [`SMALL_FILE_PROOF_MAX_BYTES`], with nothing done.
 #[allow(clippy::too_many_arguments)]
 fn fast_copy_small_with_proof(
     source_os: &Path,
@@ -274,17 +287,7 @@ fn fast_copy_small_with_proof(
     mutation_lock: &RootMutationLock,
     bound_root: &BoundRoot,
     on_segment: &mut dyn FnMut(FastCopyProgress) -> bool,
-) -> Result<FastCopyReport> {
-    #[cfg(windows)]
-    if !helm_platform::native_copy::is_local_drive_path(source_os)
-        || !helm_platform::native_copy::is_local_drive_path(staging)
-    {
-        return Err(VfsError::FastCopyFallback {
-            message: "proof-required fast copy uses streaming on non-local Windows paths"
-                .to_owned(),
-        });
-    }
-
+) -> Result<Option<FastCopyReport>> {
     let mut source = fs::File::open(source_os).map_err(|err| VfsError::Io {
         message: format!("open source {}: {err}", source_os.display()),
     })?;
@@ -298,8 +301,14 @@ fn fast_copy_small_with_proof(
     }
     let len = meta.len();
     if len > SMALL_FILE_PROOF_MAX_BYTES {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    if !helm_platform::native_copy::is_local_drive_path(source_os)
+        || !helm_platform::native_copy::is_local_drive_path(staging)
+    {
         return Err(VfsError::FastCopyFallback {
-            message: "local fast copy cannot derive a strong mutation proof for large files; use the proof-producing streaming path"
+            message: "proof-required fast copy uses streaming on non-local Windows paths"
                 .to_owned(),
         });
     }
@@ -398,11 +407,11 @@ fn fast_copy_small_with_proof(
         None
     };
 
-    Ok(FastCopyReport {
+    Ok(Some(FastCopyReport {
         bytes_copied: copied,
         mechanism: FastCopyMechanism::ReadWrite,
         proof,
-    })
+    }))
 }
 
 /// One resolved sibling file pair inside [`fast_copy_batch_siblings`].
@@ -1096,7 +1105,11 @@ fn copy_one_locked_small(
         Ok(FastCopyReport {
             bytes_copied: bytes.len() as u64,
             mechanism: FastCopyMechanism::ReadWrite,
-            proof: hasher.and_then(|h| crate::local_undo::open_file_proof(h, &copy)),
+            proof: match hasher {
+                Some(hasher) => crate::local_undo::open_file_proof(hasher, &copy),
+                None if want_proof => crate::local_undo::open_identity_proof(&copy),
+                None => None,
+            },
         })
     })
 }
@@ -2727,7 +2740,14 @@ mod small_file_tests {
         };
         let report = copy("plain").expect("copied");
         assert_eq!(report.bytes_copied, 200_000);
-        assert_eq!(report.proof, None);
+        // Proved, and checked again without reading it.
+        let proof = report.proof.expect("proof");
+        crate::local_undo::reset_proof_io_test_counts();
+        assert_eq!(
+            provider.mutation_proof_matches(&path("plain.copy"), &proof),
+            Ok(true)
+        );
+        assert_eq!(crate::local_undo::proof_io_test_counts(), (0, 0));
         assert_eq!(
             fs::read(dir.path().join("plain.copy")).expect("copy"),
             payload(200_000)

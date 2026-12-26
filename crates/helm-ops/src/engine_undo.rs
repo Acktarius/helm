@@ -329,10 +329,26 @@ fn hash_optional_bool(hasher: &mut Sha256Hasher, value: Option<bool>) {
     hasher.update(&[tag]);
 }
 
+/// Files up to this size are always read to keep an older step usable.
+const PRESERVE_FREE_BYTES: u64 = 64 * 1024;
+/// How much of larger files one operation reads for that. Moving a large file
+/// to Trash right after copying it must not take as long as reading it.
+const PRESERVE_READ_BUDGET: u64 = 64 * 1024 * 1024;
+
 /// Compute a strong digest of a non-directory entry's content and stable
 /// metadata (everything except OS `ctime`/`ChangeTime`).
-fn compute_preserved_digest(provider: &dyn VfsProvider, path: &VPath) -> Option<[u8; 32]> {
+///
+/// `None` also for a file that no longer fits `budget`: undoing the older step
+/// that made it is then refused, because its change time will have moved.
+fn compute_preserved_digest(
+    provider: &dyn VfsProvider,
+    path: &VPath,
+    budget: &mut u64,
+) -> Option<[u8; 32]> {
     let before = provider.metadata_no_follow(path).ok()?;
+    if before.size > PRESERVE_FREE_BYTES {
+        *budget = budget.checked_sub(before.size)?;
+    }
     let mut hasher = Sha256Hasher::new();
     hasher.update(b"helm-ops-preserved-target-v1\0");
     match before.file_type {
@@ -411,6 +427,7 @@ pub(super) fn capture_preserved_guards_for_paths(
     }
 
     let mut guards = Vec::new();
+    let mut budget = PRESERVE_READ_BUDGET;
     for (target, prior_proof) in candidates {
         if shared
             .provider
@@ -419,7 +436,8 @@ pub(super) fn capture_preserved_guards_for_paths(
         {
             continue;
         }
-        let Some(content_digest) = compute_preserved_digest(&*shared.provider, target.path())
+        let Some(content_digest) =
+            compute_preserved_digest(&*shared.provider, target.path(), &mut budget)
         else {
             continue;
         };
@@ -449,8 +467,9 @@ pub(super) fn refresh_preserved_targets_after_undo(shared: &Arc<Shared>, undone:
         (EffectPath, helm_vfs::MutationProof),
         helm_vfs::MutationProof,
     > = std::collections::HashMap::new();
+    let mut budget = PRESERVE_READ_BUDGET;
     for guard in undone.preserved_targets() {
-        if compute_preserved_digest(&*shared.provider, guard.target.path())
+        if compute_preserved_digest(&*shared.provider, guard.target.path(), &mut budget)
             != Some(guard.content_digest)
         {
             continue;

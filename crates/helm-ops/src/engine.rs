@@ -67,15 +67,6 @@ use crate::{
     ReverseRefusal,
 };
 
-/// Largest copy Helm will stream solely to derive a durable undo proof.
-///
-/// This is one generic-copy buffer. Small files keep useful copy undo without
-/// a meaningful throughput penalty; larger files keep the provider's native
-/// copy path and become an explicit undo barrier when that path cannot return
-/// a native proof. We never reread a large destination just to make it
-/// undoable.
-const UNDO_PROOF_STREAM_LIMIT_BYTES: u64 = 64 * 1024;
-
 /// Largest number of completed file-outcome rows one job's retention ring
 /// keeps, oldest evicted first (task 2.5, `operation-engine` spec's "File
 /// observation windows have bounded retention").
@@ -10114,9 +10105,7 @@ fn run_item(
         policy,
         ConflictPolicy::Overwrite | ConflictPolicy::OverwriteOlder | ConflictPolicy::Ask
     );
-    let wants_copy_proof = item.action() == crate::ItemAction::CopyFile
-        && item.bytes() <= UNDO_PROOF_STREAM_LIMIT_BYTES
-        && durable_undo_provider;
+    let wants_copy_proof = item.action() == crate::ItemAction::CopyFile && durable_undo_provider;
     let target_caps = if cache.has_journal && (can_overwrite || wants_copy_proof) {
         cache.capabilities_at(shared, item.target()).ok()
     } else {

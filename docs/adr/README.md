@@ -221,3 +221,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0215](0215-write-small-windows-files-locked-in-place.md) | Write small Windows files locked in place, and check undo through open files | Accepted | 2026-12-23 |
 | [0216](0216-replace-merge-and-undo-in-groups.md) | Replace, merge and undo files in groups, and learn worker counts while running | Accepted | 2026-12-24 |
 | [0217](0217-search-local-folders-natively-and-announce-hits.md) | Search local folders with native reads, and announce hits instead of being asked | Accepted | 2026-12-24 |
+| [0218](0218-prove-large-copies-by-identity.md) | Prove large copies by their identity, without reading them | Accepted | 2026-12-26 |

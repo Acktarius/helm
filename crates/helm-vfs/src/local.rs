@@ -24,11 +24,11 @@ use crate::error::{Result, VfsError};
 use crate::list_pool::parallel_map;
 use crate::list_pool::PoolConfig;
 use crate::local_undo::{
-    backup_paths, capture_entry_state, capture_marker_fingerprint, cheap_entry_identity,
-    contains_owned_backup, create_or_validate_marker, discard_quarantine_path, is_internal_name,
-    is_owned_internal_path, marker_parent_identity, physical_parent_identity,
-    publish_cleanup_marker, remove_marker_if_unchanged, remove_validated_cleanup,
-    valid_cleanup_marker, valid_marker_content, valid_marker_content_at,
+    backup_paths, capture_entry_state, capture_entry_state_like, capture_marker_fingerprint,
+    cheap_entry_identity, contains_owned_backup, create_or_validate_marker,
+    discard_quarantine_path, is_internal_name, is_owned_internal_path, marker_parent_identity,
+    physical_parent_identity, publish_cleanup_marker, remove_marker_if_unchanged,
+    remove_validated_cleanup, valid_cleanup_marker, valid_marker_content, valid_marker_content_at,
     validated_marker_is_unchanged, BackupPaths, MarkerPublication, ValidatedCleanup,
     ValidatedMarker,
 };
@@ -3046,7 +3046,7 @@ impl LocalProvider {
         let mut bytes = vec![0; meta.len as usize];
         file.read_exact(&mut bytes).ok()?;
         read_proof.update(&bytes);
-        if read_proof.finish(&file, meta.len)? != *proof {
+        if !read_proof.matches(&file, meta.len, proof) {
             return Some(Ok(GuardedRelocationOutcome::Stale));
         }
         // The Windows namespace lock covers both roots.
@@ -3157,6 +3157,7 @@ impl LocalProvider {
                 path,
                 bound_root.accepted_directory.device,
                 mode == DeleteMode::EmptyDirectory,
+                proof,
             )? != *proof
             || !helm_platform::fs_no_follow::opened_in_place(&entry, &real)
         {
@@ -3176,7 +3177,7 @@ impl LocalProvider {
     ) -> Result<GuardedDeleteOutcome> {
         let real = bound_root.resolve(path)?;
         let mut no_hook = || {};
-        let before = capture_entry_state(&real, path, &mut no_hook)?;
+        let before = capture_entry_state_like(proof, &real, path, &mut no_hook)?;
         if mode == DeleteMode::EmptyDirectory {
             match before.directory_empty {
                 Some(true) => {}
@@ -3211,7 +3212,7 @@ impl LocalProvider {
             let paths = backup_paths(&current_real, path, tag)?;
             (paths, marker)
         };
-        let after = capture_entry_state(&paths.backup, path, hook)?;
+        let after = capture_entry_state_like(proof, &paths.backup, path, hook)?;
         if after.fingerprint != before.fingerprint {
             return Err(VfsError::InvalidInput {
                 message: format!(
@@ -4450,7 +4451,7 @@ impl VfsProvider for LocalProvider {
             self.bind_strong_path(dest, "restore_backup_if_proof_matches", true, true)?;
         let real = bound_root.resolve(dest)?;
         let mut no_hook = || {};
-        let before = match capture_entry_state(&real, dest, &mut no_hook) {
+        let before = match capture_entry_state_like(proof, &real, dest, &mut no_hook) {
             Ok(state) if state.proof() == *proof => state,
             // Most likely this backup already took its place back. A look for
             // it all over the drive would not change the answer.
@@ -4474,7 +4475,7 @@ impl VfsProvider for LocalProvider {
             &mut no_lock_hook,
             &mut no_post_move_hook,
         )?;
-        let after = capture_entry_state(&rollback_paths.backup, dest, &mut no_hook);
+        let after = capture_entry_state_like(proof, &rollback_paths.backup, dest, &mut no_hook);
         let unchanged = after.is_ok_and(|state| state.fingerprint == before.fingerprint);
         if !unchanged {
             self.restore_backup_prevalidated(&bound_root, dest, rollback_tag)?;

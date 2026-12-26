@@ -6,10 +6,15 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::{Result, VfsError};
+use crate::local::BoundRoot;
 use crate::provider::{MutationProof, UndoBackupTag};
 use crate::vpath::VPath;
 
+/// Content hash plus full fingerprint.
 const PROOF_SCHEME: u8 = 4;
+/// Full fingerprint only, for a file too large to read just for Undo: volume,
+/// file ID, attributes, size, modification time and change time (ADR-0218).
+const IDENTITY_PROOF_SCHEME: u8 = 5;
 const BACKUP_PREFIX: &str = ".helm-undo-v1.";
 const MARKER_PREFIX: &str = ".helm-undo-owner-v1.";
 const DISCARD_QUARANTINE_PREFIX: &str = ".helm-staging.undo-discard.";
@@ -164,6 +169,7 @@ pub(crate) struct EntryState {
     /// rename. Persisted in the ownership marker.
     pub(crate) fingerprint: [u8; 32],
     proof_fingerprint: [u8; 32],
+    scheme: u8,
 }
 
 pub(crate) fn capture_mutation_proof(real: &Path, path: &VPath) -> Result<MutationProof> {
@@ -264,7 +270,118 @@ pub(crate) fn capture_entry_state(
         directory_empty,
         fingerprint: *hasher.finalize().as_bytes(),
         proof_fingerprint: *proof_hasher.finalize().as_bytes(),
+        scheme: PROOF_SCHEME,
     })
+}
+
+/// The entry at `real`, seen the way `proof` was made, so that the two can be
+/// compared: a file proved without reading it is not read now either.
+pub(crate) fn capture_entry_state_like(
+    proof: &MutationProof,
+    real: &Path,
+    path: &VPath,
+    hook: &mut (impl FnMut() + ?Sized),
+) -> Result<EntryState> {
+    if proof.scheme() != IDENTITY_PROOF_SCHEME {
+        return capture_entry_state(real, path, hook);
+    }
+    hook();
+    let seen = settled_fingerprint(real)
+        .map_err(|err| map_io_error(&err, path))?
+        .ok_or(VfsError::Unsupported {
+            op: "capture_mutation_proof",
+        })?;
+    let mut stable = file_proof_hasher();
+    let mut full = file_proof_hasher();
+    seen.update_stable_identity(&mut stable);
+    seen.update_full_identity(&mut full);
+    Ok(EntryState {
+        directory_empty: None,
+        fingerprint: *stable.finalize().as_bytes(),
+        proof_fingerprint: *full.finalize().as_bytes(),
+        scheme: IDENTITY_PROOF_SCHEME,
+    })
+}
+
+/// The fingerprint of `real` with nobody writing to it.
+///
+/// Windows may settle the times of a file only when its writer closes it, so a
+/// file somebody has open for writing fails here with a sharing violation.
+fn settled_fingerprint(real: &Path) -> std::io::Result<Option<MetadataFingerprint>> {
+    if !stable_identity_supported() {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    {
+        open_fingerprint(&helm_platform::locked_file::open_unwritten(real)?)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(observe(real)?.fingerprint)
+    }
+}
+
+/// A complete file under its private name, as it is before it gets its own.
+/// On Windows it stays open, which keeps writers out while it is renamed.
+pub(crate) struct StagedIdentity {
+    before: MetadataFingerprint,
+    #[cfg(windows)]
+    file: fs::File,
+}
+
+#[cfg(windows)]
+pub(crate) fn staged_identity(staging: &Path) -> Option<StagedIdentity> {
+    let file = helm_platform::locked_file::open_unwritten(staging).ok()?;
+    let before = open_fingerprint(&file).ok()??;
+    Some(StagedIdentity { before, file })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn staged_identity(staging: &Path) -> Option<StagedIdentity> {
+    let before = settled_fingerprint(staging).ok()??;
+    Some(StagedIdentity { before })
+}
+
+impl StagedIdentity {
+    /// The proof of that file now that it is `published`, without reading it.
+    /// `None` when something else is there or it was changed on the way.
+    pub(crate) fn published_proof(
+        self,
+        published: &Path,
+        published_vpath: &VPath,
+        bound_root: &BoundRoot,
+    ) -> Option<MutationProof> {
+        // The open file knows its own path. Only where that does not settle it
+        // is every folder above looked at.
+        #[cfg(windows)]
+        let in_place = bound_root.opened_here(&self.file, published);
+        #[cfg(not(windows))]
+        let in_place = false;
+        if !in_place && !bound_root.strong_path_supported(published_vpath) {
+            return None;
+        }
+        #[cfg(windows)]
+        let now = open_fingerprint(&self.file).ok()??;
+        #[cfg(not(windows))]
+        let now = settled_fingerprint(published).ok()??;
+        let renamed_only = MetadataFingerprint {
+            ctime_seconds: self.before.ctime_seconds,
+            ctime_nanoseconds: self.before.ctime_nanoseconds,
+            ..now
+        } == self.before;
+        renamed_only.then(|| identity_proof(now))
+    }
+}
+
+/// The proof of the file somebody just wrote through `file` and nobody else
+/// could open meanwhile, without its content.
+#[cfg(windows)]
+pub(crate) fn open_identity_proof(file: &fs::File) -> Option<MutationProof> {
+    open_fingerprint(file).ok()?.map(identity_proof)
+}
+
+fn identity_proof(fingerprint: MetadataFingerprint) -> MutationProof {
+    scheme_proof(IDENTITY_PROOF_SCHEME, file_proof_hasher(), fingerprint)
 }
 
 pub(crate) fn file_proof_hasher() -> blake3::Hasher {
@@ -407,6 +524,14 @@ pub(crate) fn streamed_file_proof_with_len(
 }
 
 fn proof_with_fingerprint(
+    hasher: blake3::Hasher,
+    fingerprint: MetadataFingerprint,
+) -> MutationProof {
+    scheme_proof(PROOF_SCHEME, hasher, fingerprint)
+}
+
+fn scheme_proof(
+    scheme: u8,
     mut hasher: blake3::Hasher,
     fingerprint: MetadataFingerprint,
 ) -> MutationProof {
@@ -414,7 +539,7 @@ fn proof_with_fingerprint(
     let finalized = hasher.finalize();
     let mut token = [0_u8; MutationProof::TOKEN_LEN];
     token.copy_from_slice(&finalized.as_bytes()[..MutationProof::TOKEN_LEN]);
-    MutationProof::new(PROOF_SCHEME, token)
+    MutationProof::new(scheme, token)
 }
 
 pub(crate) struct ReadProof {
@@ -447,11 +572,21 @@ impl ReadProof {
         (self.before == after && after.length == bytes)
             .then(|| proof_with_fingerprint(self.hash, after))
     }
+
+    /// [`Self::finish`] for a file that was read whole and is locked, compared
+    /// with `proof`.
+    #[cfg(windows)]
+    pub(crate) fn matches(self, file: &fs::File, bytes: u64, proof: &MutationProof) -> bool {
+        let identity = identity_proof(self.before);
+        self.finish(file, bytes)
+            .is_some_and(|content| content == *proof || identity == *proof)
+    }
 }
 
 /// The proof of an entry nobody else can change while `entry` is open (see
-/// [`helm_platform::locked_file`]). `None` for a link, a folder with something
-/// in it, or an entry whose identity cannot be proved.
+/// [`helm_platform::locked_file`]), made the way `like` was. `None` for a
+/// link, a folder with something in it, or an entry whose identity cannot be
+/// proved.
 #[cfg(windows)]
 pub(crate) fn locked_entry_proof(
     entry: &fs::File,
@@ -459,6 +594,7 @@ pub(crate) fn locked_entry_proof(
     path: &VPath,
     volume: u64,
     require_directory: bool,
+    like: &MutationProof,
 ) -> Option<MutationProof> {
     const DIRECTORY: u32 = 0x10;
     const REPARSE_POINT: u32 = 0x400;
@@ -472,6 +608,9 @@ pub(crate) fn locked_entry_proof(
     }
     if require_directory {
         return None;
+    }
+    if like.scheme() == IDENTITY_PROOF_SCHEME {
+        return Some(identity_proof(proof.before));
     }
     read_file_proof(entry, proof)
 }
@@ -611,7 +750,7 @@ impl EntryState {
     pub(crate) fn proof(&self) -> MutationProof {
         let mut token = [0_u8; MutationProof::TOKEN_LEN];
         token.copy_from_slice(&self.proof_fingerprint[..MutationProof::TOKEN_LEN]);
-        MutationProof::new(PROOF_SCHEME, token)
+        MutationProof::new(self.scheme, token)
     }
 }
 
@@ -920,6 +1059,15 @@ mod in_place_tests {
 /// once and asks the open file everything. `false` only means: look properly.
 #[cfg(windows)]
 pub(crate) fn file_proof_matches_in_place(real: &Path, proof: &MutationProof, volume: u64) -> bool {
+    if proof.scheme() == IDENTITY_PROOF_SCHEME {
+        return helm_platform::locked_file::open_unwritten(real).is_ok_and(|file| {
+            open_fingerprint(&file)
+                .ok()
+                .flatten()
+                .is_some_and(|now| now.device == volume && identity_proof(now) == *proof)
+                && helm_platform::fs_no_follow::opened_in_place(&file, real)
+        });
+    }
     proof.scheme() == PROOF_SCHEME
         && helm_platform::fs_no_follow::open_regular_file(real).is_ok_and(|file| {
             ReadProof::start(&file)
@@ -945,10 +1093,10 @@ pub(crate) fn mutation_proof_matches_with_hook(
     proof: &MutationProof,
     hook: &mut (impl FnMut() + ?Sized),
 ) -> Result<bool> {
-    if proof.scheme() != PROOF_SCHEME {
+    if ![PROOF_SCHEME, IDENTITY_PROOF_SCHEME].contains(&proof.scheme()) {
         return Ok(false);
     }
-    match capture_entry_state(real, path, hook) {
+    match capture_entry_state_like(proof, real, path, hook) {
         Ok(current) => Ok(current.proof() == *proof),
         Err(VfsError::NotFound { .. } | VfsError::NotADirectory { .. }) => Ok(false),
         Err(err) => Err(err),

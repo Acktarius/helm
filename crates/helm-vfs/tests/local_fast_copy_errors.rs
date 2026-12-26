@@ -26,20 +26,16 @@ fn provider_os_path(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[test]
-fn proof_required_fast_copy_falls_back_before_publishing_without_a_proof() {
+fn proof_required_fast_copy_proves_large_and_small_files() {
     let dir = tempfile::tempdir().expect("tempdir");
-    // Files above the small-file proof threshold (64 KiB) cannot derive a
-    // proof in CopyFileExW / copy_file_range / clonefile and must negotiate
-    // streaming fallback before touching the destination.
+    // Too large to read just for Undo: copied natively, proved by identity.
     let large = vec![0xA5u8; 64 * 1024 + 1];
     fs::write(dir.path().join("large.bin"), &large).expect("large source");
     let provider = LocalProvider::new(dir.path().to_path_buf());
-    let source = VPath::parse("/large.bin").expect("source path");
     let destination = VPath::parse("/large-dest.bin").expect("destination path");
-
-    let error = provider
+    let report = provider
         .fast_copy(
-            &source,
+            &VPath::parse("/large.bin").expect("source path"),
             &destination,
             FastCopyOptions {
                 staging_tag: None,
@@ -49,18 +45,25 @@ fn proof_required_fast_copy_falls_back_before_publishing_without_a_proof() {
             },
             &mut |_| true,
         )
-        .expect_err("large fast path cannot promise a proof it did not derive");
-
-    assert!(
-        matches!(error, VfsError::FastCopyFallback { .. }),
-        "proof negotiation must request the generic path, got {error:?}"
+        .expect("large fast copy");
+    assert_eq!(
+        fs::read(dir.path().join("large-dest.bin")).expect("copy"),
+        large
     );
-    assert!(
-        !dir.path().join("large-dest.bin").exists(),
-        "fallback must be negotiated before publication"
-    );
+    if provider.capabilities().strong_mutation_proof {
+        let proof = report.proof.expect("large copy is proved");
+        assert_eq!(
+            provider.mutation_proof_matches(&destination, &proof),
+            Ok(true)
+        );
+        fs::write(dir.path().join("large-dest.bin"), &large).expect("rewrite");
+        assert_eq!(
+            provider.mutation_proof_matches(&destination, &proof),
+            Ok(false)
+        );
+    }
 
-    // Small files (<= 256 KiB) derive their strong proof inline on the fast
+    // Small files (<= 64 KiB) derive their strong proof inline on the fast
     // path and preserve source modification time.
     let small_src = dir.path().join("small.bin");
     fs::write(&small_src, b"proof-required-small").expect("small source");

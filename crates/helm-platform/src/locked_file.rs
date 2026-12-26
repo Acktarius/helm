@@ -467,6 +467,17 @@ pub fn open_for_delete(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+/// Open the file or folder at `path` for reading while nobody else may write
+/// to it. Fails while another program has it open for writing. It can still be
+/// renamed or deleted. Never follows a link.
+pub fn open_unwritten(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_DELETE.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
+}
+
 /// Delete the entry behind a handle from [`open_for_delete`]. A folder that
 /// holds anything is refused.
 pub fn delete_open(file: File) -> io::Result<()> {
