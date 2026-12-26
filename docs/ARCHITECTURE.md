@@ -3,7 +3,7 @@
 **Status:** Founding document, v1.0 (2026-07-23)
 **Scope:** This document defines the vision, non-negotiable principles, technology choices, and system architecture of Helm. It is the reference against which design decisions are judged. Changes to the *Founding Principles* section require deliberate, documented justification.
 
-**Agent companions** (prefer these for day-to-day orientation; this file remains authoritative for P1–P4, budgets, keymap, and reliability): [architecture.md](architecture.md) · [monorepo.md](monorepo.md) · [tech-stack.md](tech-stack.md) · [AGENT-INDEX.md](AGENT-INDEX.md) · [../AGENTS.md](../AGENTS.md).
+**Agent companions** (prefer these for day-to-day orientation; this file remains authoritative for P1–P4, budgets, keymap, and reliability): [architecture-map.md](architecture-map.md) · [monorepo.md](monorepo.md) · [tech-stack.md](tech-stack.md) · [AGENT-INDEX.md](AGENT-INDEX.md) · [../AGENTS.md](../AGENTS.md).
 
 ---
 
@@ -241,7 +241,7 @@ File operations are jobs in a persistent queue, never blocking calls:
 - **Conflict policy is resolved up front where possible** (pre-scan) and interactively otherwise, with "apply to all" semantics; a job never silently overwrites.
 - Jobs survive frontend restarts (queue state is persisted); a crash mid-copy resumes or rolls back cleanly.
 - Operations go through VFS, so copying *out of* an archive *into* an SFTP mount (someday) is the same code path as disk-to-disk. Fast paths (e.g. same-filesystem rename, reflink/CoW copy on Btrfs/APFS/ReFS, kernel copy_file_range) are provider-negotiated optimizations under the same interface.
-- One durable, workspace-global undo slot belongs to the operation engine, never to a pane or frontend. The latest completed mutating job by submission sequence replaces it; active, parked, paused, or recovered work makes it Busy.
+- One durable, workspace-global undo list belongs to the operation engine, never to a pane or frontend. Each completed mutating job adds a step in submission sequence, and the oldest drop out beyond the step and backup-space limits; active, parked, paused, or recovered work makes it Busy.
 - Undo receipts record only completed semantic effects for copy, move, rename, multi-rename, create-file, mkdir, pack, and exactly restorable trash. Permanent delete and every incomplete inverse are explicit unavailable barriers; undo never skips them to reach an older action.
 - `file.undo` preflights strong result proofs and collision guards, durably spends a Ready slot, and submits one ordinary reverse job. Changed output, occupied restore paths, stale receipts, and unsupported providers refuse without force-overwrite or damage to current data.
 

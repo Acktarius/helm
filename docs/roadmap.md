@@ -1,7 +1,7 @@
 # Helm roadmap: first stable release and beyond
 
-Updated: **2026-12-18**, following a three-model release-readiness review
-([§9](#9-release-readiness-review-2026-12-18)). The priorities below date from
+Updated: **2026-12-26**. The release-readiness review
+([§9](#9-release-readiness-review-2026-12-18)) dates from 2026-12-18. The priorities below date from
 **2026-09-05**, after the networking share-controls and release assessments.
 Status: **the release-essential features are delivered; the open work is release
 evidence and the release pipeline**.
@@ -9,10 +9,9 @@ Each substantial feature needs its own OpenSpec proposal and acceptance criteria
 This replaces the earlier post-V2 assessment without silently amending the
 historical decisions in [V2-PLAN.md](V2-PLAN.md).
 
-R16/R17 are being implemented in [Desktop file tools](../openspec/changes/desktop-file-tools/proposal.md),
-together with deferred file-type icons and the Ext column. Their performance and
-platform checks are tracked in that change; approval is not a claim that release
-acceptance is complete.
+R16/R17 were delivered in [Desktop file tools](../openspec/changes/archive/2026-09-05-desktop-file-tools/proposal.md),
+together with file-type icons and the Ext column. That is not a claim that
+release acceptance is complete.
 
 “First stable release” means a public release confidently recommended for daily
 work. The manifests are at `2.4.0`; which number the public release carries is
@@ -118,8 +117,8 @@ complexity, not delivery estimates.
 
 | Priority | Candidate | User value and initial scope | Scope considerations |
 |---|---|---|---|
-| 1 — release essential | **R16: Desktop file interchange** — implemented in [desktop-file-tools](../openspec/changes/desktop-file-tools/proposal.md) | Copy/cut/paste files between Helm and the system manager; drag into an editor/upload window and accept supported external drops | Native formats, copy/move behavior and remote-file limits are specified and proved on Linux with real gestures and a real GTK peer. Windows and macOS adapters compile and are unit-tested but have no runtime verification |
-| 2 — release essential | **R17: File information and external tools** — implemented in [desktop-file-tools](../openspec/changes/desktop-file-tools/proposal.md) | Useful Properties, reliable Copy Path/Names, Open With, permissions and link targets where relevant | Metadata is read on request only, never during listing; unavailable fields stay unavailable rather than becoming 0. No permission mutation or elevation was added |
+| 1 — release essential | **R16: Desktop file interchange** — implemented in [desktop-file-tools](../openspec/changes/archive/2026-09-05-desktop-file-tools/proposal.md) | Copy/cut/paste files between Helm and the system manager; drag into an editor/upload window and accept supported external drops | Native formats, copy/move behavior and remote-file limits are specified and proved on Linux with real gestures and a real GTK peer. Windows and macOS adapters compile and are unit-tested but have no runtime verification |
+| 2 — release essential | **R17: File information and external tools** — implemented in [desktop-file-tools](../openspec/changes/archive/2026-09-05-desktop-file-tools/proposal.md) | Useful Properties, reliable Copy Path/Names, Open With, permissions and link targets where relevant | Metadata is read on request only, never during listing; unavailable fields stay unavailable rather than becoming 0. No permission mutation or elevation was added |
 | 3 — highest daily productivity gain | **R2: One fast Go to search** — delivered as Ctrl+D Favorites & folders; gaps closed by the go-to-search change ([folder-navigation spec](../openspec/specs/folder-navigation/spec.md)) | Jump among recent folders, favorites, tabs, project places and saved servers by typing part of a name; recent local folders survive restarts; loose letters-in-order matches appear below direct ones | No global index. Usage-based ranking stays the opt-in learned-folders feature (gate failed, ADR-0131). Find-result handoff and remote/archive recents remain candidates |
 | 4 — highest-value major feature | **R6: File/folder comparison, then explicit sync** | Answer “What differs between this folder and Atheneum?” with left-only, right-only, changed, identical, and unreadable states | Start read-only. Distinguish content-verified equality from metadata-based similarity; add mutation in separate stages |
 | 5 — bounded workflow improvement | **R5: Better batch rename** — delivered by [multi-rename-presets-and-metadata](../openspec/changes/archive/2026-12-02-multi-rename-presets-and-metadata/proposal.md) and [multi-rename-workflow](../openspec/changes/archive/2026-12-18-multi-rename-workflow/proposal.md) | Live preview, reusable presets, substring and metadata tokens, and an external-editor name list | Shared collision checks and one undoable job per batch. [Batch rename guide](user-guide.md#renaming-one-item-and-renaming-many) |
@@ -184,7 +183,7 @@ Choose these against observed needs; do not automatically bundle them into a rel
 
 | ID | Candidate | Value and constraints |
 |---|---|---|
-| R1 | Multi-step undo and redo — delivered by [multi-step-undo-and-redo](../openspec/changes/multi-step-undo-and-redo/proposal.md) | A bounded undo list (step and backup-space limits), redo for moves, renames and new folders, permanent delete as a barrier, and `helm-cli undo --list` / `helm-cli redo`. See [Global undo](user-guide.md#global-undo). Redo of copies, new files, archives, overwrites and trash would need saved copies of removed files and was left out |
+| R1 | Multi-step undo and redo — delivered by [multi-step-undo-and-redo](../openspec/changes/archive/2026-12-09-multi-step-undo-and-redo/proposal.md) | A bounded undo list (step and backup-space limits), redo for moves, renames and new folders, permanent delete as a barrier, and `helm-cli undo --list` / `helm-cli redo`. See [Global undo](user-guide.md#global-undo). Redo of copies, new files, archives, overwrites and trash would need saved copies of removed files and was left out |
 | R4 | Git-aware listings — delivered ([git-status-badges](../openspec/changes/archive/2026-12-04-git-status-badges/proposal.md), [vcs-pane-status-badges](../openspec/changes/archive/2026-12-10-vcs-pane-status-badges/proposal.md)), named by the **Git** column set ([thumbnails-and-custom-columns](../openspec/changes/archive/2026-12-18-thumbnails-and-custom-columns/proposal.md)) | Optional status and branch markers from a shared background scan; listing never waits for it. The wider Git and SVN work is tracked in the [developer tools plan](developer-tools-plan.md) |
 | R7 | User commands and optional configurable toolbar | Implemented (`user-commands-and-command-bar`): user-owned `commands.toml` with shell-free argv substitution, Command Dock capture drawer integration, `user_command.run` keybindings, and optional `ui.pinned_commands` toolbar pins |
 | R8 | Checksums and duplicate finding | Verification and cleanup; may share bounded work with R6. Finding duplicates does not authorize deletion |
@@ -231,7 +230,7 @@ proposed for work after the public release is in
 [§8](#after-the-public-release-december-18-review).
 
 The workspace-refresh delivery has a concrete
-[operations redesign change](../openspec/changes/workspace-operations-redesign/proposal.md)
+[operations redesign change](../openspec/changes/archive/2026-09-09-workspace-operations-redesign/proposal.md)
 after archived workspace-shell-redesign in
 [its delivery plan](../design/workspace-refresh/PLAN.md). It covers active-first
 queue/history, individually actionable progress and core-backed file-transfer
@@ -279,10 +278,10 @@ A December 2026 review compared Helm's specs, in-flight changes and this roadmap
 with competitor documentation (Total Commander, Directory Opus, XYplorer, Finder,
 Explorer, Dolphin, yazi, Beyond Compare, WizTree, OffShoot and others). Its
 competitor gaps are tracked as separate OpenSpec changes:
-[link creation](../openspec/changes/link-creation/proposal.md) (local symbolic links, hard links and Windows junctions, with guarded Undo),
-[trash-browse-and-restore](../openspec/changes/trash-browse-and-restore/proposal.md),
-[elevated-operation-retry](../openspec/changes/elevated-operation-retry/proposal.md),
-[file-color-rules](../openspec/changes/file-color-rules/proposal.md) and
+[link creation](../openspec/changes/archive/2026-12-12-link-creation/proposal.md) (local symbolic links, hard links and Windows junctions, with guarded Undo),
+[trash-browse-and-restore](../openspec/changes/archive/2026-12-07-trash-browse-and-restore/proposal.md),
+[elevated-operation-retry](../openspec/changes/archive/2026-12-12-elevated-operation-retry/proposal.md),
+[file-color-rules](../openspec/changes/archive/2026-12-06-file-color-rules/proposal.md) and
 [cloud-storage-access](../openspec/changes/cloud-storage-access/proposal.md).
 
 [Retry with administrator rights](user-guide.md#when-helm-is-not-allowed-to-change-a-file)
@@ -394,7 +393,7 @@ check them again before relying on them.
 | G1 support statement | Not published. Not yet run on real machines: Windows and macOS drag to and from other programs, Linux and macOS Trash, administrator retry on installed Windows and Debian builds, live Everything, Spotlight and locate indexes, Windows and macOS SMB | Publish the supported systems; call a system a preview where its checks have not been run |
 | G2 soak | The last full-profile run is from 2026-08-11, with one scenario skipped under an operator waiver. Nothing covers the work since | A full-profile run that meets the [release rule](soak.md#release-rule) |
 | G3 installation | Installers are unsigned and Helm has no updater | A clean-machine install, upgrade and uninstall by someone other than the author; document the manual update path and the unsigned-installer warning |
-| G4 safety review | Open review findings are not yet sorted by consequence | Fix findings that can lose data, expose credentials or misuse administrator rights; defer the rest in writing |
+| G4 safety review | Done 2026-12-26: the findings that could lose data, expose credentials or misuse administrator rights are fixed; the rest concern speed, checks on other systems or development tools | Fix findings that can lose data, expose credentials or misuse administrator rights; defer the rest in writing |
 | Secrets and licences | Not yet recorded | Scan the full Git history for secrets and check dependency licences against GPL-3.0-only before the repository becomes public. The `unrar` feature stays off in distributed builds ([ADR-0031](adr/0031-rar-behind-default-off-unrar-feature.md)) |
 
 ### Should close before the public release
@@ -405,20 +404,16 @@ check them again before relying on them.
   tried with a real OneDrive or iCloud folder. The rest of
   [cloud-storage-access](../openspec/changes/cloud-storage-access/proposal.md)
   waits until after the release.
-- **Stale documents.** The README still calls Helm an MVP candidate, the user
-  guide says the desktop File colours editor is planned, the
-  [developer tools plan](developer-tools-plan.md) lists delivered Git changes as
-  proposals, and [packaging](packaging.md#cutting-a-release-tag) describes
-  cutting an MVP candidate.
+- ~~**Stale documents.**~~ Done 2026-12-26: README, user guide, developer tools
+  plan, packaging, architecture and repository guides match what Helm does now.
 - **G5 outside use.** No outside trial is recorded.
-- **Speed claims.** Publish a reproducible large-directory measurement before
-  comparing Helm with other file managers.
+- **Speed claims.** Measured on one Windows computer in
+  [the speed comparison](reports/speed-comparison-2026-12-24.html); repeat it on
+  other hardware before making general claims.
 
 ### Not release blockers
 
-Seven proposed changes have no task started: `archive-content-compare`,
+Six proposed changes wait: `archive-content-compare`,
 `branch-view` (R11), `cloud-storage-access` (R12), `duplicates-and-checksums`
-(R8), `jsonl-viewer-and-link-targets`, `thumbnails-and-custom-columns` (R9, R15)
-and `viewer-log-follow`. The Git part of `thumbnails-and-custom-columns`
-duplicates delivered R4 work and should be dropped from that change. R10, R13,
+(R8), `jsonl-viewer-and-link-targets` and `viewer-log-follow`. R10, R13,
 R14 and R19–R35 are also unscheduled. None of these blocks the release.

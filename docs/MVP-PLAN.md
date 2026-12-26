@@ -1,9 +1,9 @@
 # Helm — MVP Implementation Plan
 
-**Status:** MVP candidate / early release cut (2026-08-09) — planning document origin v1.0 (2026-07-23)
+**Status:** Closed 2026-08-11 — kept as history (origin v1.0, 2026-07-23). For current work see [roadmap.md](roadmap.md).
 **Companion to:** [ARCHITECTURE.md](ARCHITECTURE.md) — the founding principles (P1–P4), crate layout, budgets, and keymap defined there govern every phase below.
 
-**Honest labeling:** ship and talk about the next tagged build as an **MVP candidate / early release**, not as “every MVP exit criterion is green.” Several checklist items below are **explicit deferrals** for this cut (hardware, signing secrets, or design choices already recorded in ADRs) — they remain real gaps, stamped here so they are not mistaken for met criteria.
+**Open gaps:** several checklist items below were reworded or deferred when the plan closed (hardware, signing secrets, or design choices recorded in ADRs). They are marked where they appear and are not met criteria.
 
 ---
 

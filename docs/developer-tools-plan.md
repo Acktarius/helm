@@ -1,6 +1,6 @@
 # Developer tools plan
 
-Updated: **2026-12-14**. Status: **proposed backlog**. Git Changes, SVN Changes, and external VCS quick-action launchers (`vcs-quick-actions`) have been implemented. Each remaining item has its own OpenSpec change, and none of them is committed scope.
+Updated: **2026-12-26**. Status: items 0–5 and 7 are delivered. Items 6, 8 and 9 are a proposed backlog; each has its own OpenSpec change, and none of them is committed scope.
 
 ## Origin
 
@@ -55,21 +55,16 @@ Sizes are relative (S, M, L). The order is the proposed delivery order.
 | 1b | Quick Git/SVN actions via external GUI clients (four-model joint design: Astra 6.3, Fable 5.2, Gemini 4 Neon, Muse Wonder Full 1.0) | M | Done ([archive](../openspec/changes/archive/2026-12-14-vcs-quick-actions/proposal.md), [ADR-0199](adr/0199-external-vcs-quick-actions-via-shared-process-runner.md)) | — |
 | 1c | User commands (`commands.toml`), cross-platform Git/SVN presets & pinned toolbar actions (Phase 2 on shared `ProcessRunner` + Command Dock drawer) | M | Implemented (`user-commands-and-command-bar`) | 1b |
 | 2 | Ignore-aware Find and jump to the matching line | M | Done, not yet released ([archive](../openspec/changes/archive/2026-12-05-find-ignore-rules-and-line-jump/proposal.md), [ADR-0171](adr/0171-find-git-ignore-and-line-jump.md)) | — |
-| 3 | Git diffs and file history in Quick View | M | [git-quick-view-diff](../openspec/changes/git-quick-view-diff/proposal.md) | 0 |
-| 4 | Git status markers in ordinary panels | M | [git-status-badges](../openspec/changes/git-status-badges/proposal.md) | 0 |
-| 5 | Open a Git revision as a read-only folder | L | [git-revision-browse](../openspec/changes/git-revision-browse/proposal.md) | 0 |
+| 3 | Git diffs and file history in Quick View | M | Done ([archive](../openspec/changes/archive/2026-12-15-git-quick-view-diff/proposal.md)) | 0 |
+| 4 | Git status markers in ordinary panels | M | Done ([archive](../openspec/changes/archive/2026-12-04-git-status-badges/proposal.md)) | 0 |
+| 5 | Open a Git revision as a read-only folder | L | Done ([archive](../openspec/changes/archive/2026-12-16-git-revision-browse/proposal.md)) | 0 |
 | 6 | Follow a growing log in the viewer | M | [viewer-log-follow](../openspec/changes/viewer-log-follow/proposal.md) | — |
-| 7 | Stage whole files and open sibling worktrees | M | [git-stage-and-worktrees](../openspec/changes/git-stage-and-worktrees/proposal.md) | 0, ideally 3 |
+| 7 | Stage whole files and open sibling worktrees | M | Done ([archive](../openspec/changes/archive/2026-12-16-git-stage-and-worktrees/proposal.md)) | 0, ideally 3 |
 | 8 | Compare two archives by content | S | [archive-content-compare](../openspec/changes/archive-content-compare/proposal.md) | — |
 | 9 | JSON Lines records and link targets | M | [jsonl-viewer-and-link-targets](../openspec/changes/jsonl-viewer-and-link-targets/proposal.md) | — |
 
 ## Overlaps with other in-flight changes
 
-- **`thumbnails-and-custom-columns`** proposes a separate `git-status-enrichment`
-  capability with its own `ui.git_status_enabled` setting and Git probe. Item 4
-  replaces that design with the shared `helm-vcs` scan and the `[vcs]` switch.
-  Drop the Git part of that change, or make it consume item 4, before either is
-  implemented.
 - **`duplicates-and-checksums`** already proposes checksum creation and
   verification. Item 8 covers only archive comparison and does not duplicate it.
 - Items 6 and 9 both add requirements to `internal-viewer`. They do not conflict,

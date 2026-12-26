@@ -1,7 +1,7 @@
 # Helm — V2 Plan: The GUI Excellence Release
 
-**Status:** Draft v1.0 (2026-08-02) — produced by a `grill-with-docs` session against
-[`design/gui-redesign/README.md`](../design/gui-redesign/README.md).
+**Status:** Historical plan (2026-08-02). For current work see [roadmap.md](roadmap.md).
+It was written against `design/gui-redesign`, which is not in this repository.
 **Companion to:** [MVP-PLAN.md](MVP-PLAN.md). V2 is **strictly post-MVP**: it starts
 only when every MVP exit criterion is green, and it does not redefine MVP scope.
 

@@ -3676,8 +3676,8 @@ Product loop:
 Status: **shipped** (preview module + MultiRename job + commands + Ctrl+M +
 `helm-cli multi-rename` + global undo + fixture e2e). The desktop dialog
 compares its apply job with the current global source job: it offers Undo only
-while they match and explains when a newer action replaced it. TUI
-multi-rename dialog chrome remains deferred.
+while they match and explains when a newer action replaced it. `helm-tui`
+has its own multi-rename screen on the same commands.
 
 ### FTP, FTPS and WebDAV
 

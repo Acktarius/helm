@@ -75,7 +75,7 @@ bends, and how far.
 
 ## 4. VFS and listing
 
-- **`VfsProvider`** — one trait, many providers (local, archives, later remotes).
+- **`VfsProvider`** — one trait, many providers (local, archives, SFTP, FTP, WebDAV).
 - **`VPath`** — virtual paths that can cross provider mounts (e.g. enter a zip as a directory).
 - **Listings are streams** — partial results on slow providers.
 - **Capabilities, not LCD** — providers declare what they support; core/UI adapt.
@@ -91,12 +91,12 @@ see [core-guide.md](core-guide.md).
 
 ## 5. Operation engine
 
-File operations are **queued jobs** (copy/move/delete/rename/mkdir, later pack/…):
+File operations are **queued jobs** (copy, move, delete, trash, rename, mkdir, pack, …):
 cancellable, pausable, conflict-aware, crash-safe. All go through VFS so
-archive↔disk↔remote share one path. Fast paths (rename, reflink, `copy_file_range`)
-are provider-negotiated optimizations, deferred along with trash and not yet scheduled.
+archive↔disk↔remote share one path. Fast paths (rename, reflink,
+`copy_file_range`, native Windows copies) are optimizations the provider offers.
 
-`helm-ops` exists as of Phase 3A-ii. A job is pre-scanned, then executed item by
+A job is pre-scanned, then executed item by
 item; collisions are settled by one of five policies (`ask` parks the job until
 something answers it, and a decision can be applied to the rest of the job);
 progress and errors leave as events on the same bus as listing invalidations. An
@@ -115,10 +115,10 @@ Two consequences that shape everything above it, and are easy to get wrong:
   back `queued`, and its id stays redeemable. Treating the two as one made
   interrupted work permanently unfinishable.
 
-The operation layer also owns one **durable workspace-global undo slot**. The latest
-completed mutating job by submission sequence replaces it; panes, tabs,
-cursors, and frontends never own or select it. A safe undo durably consumes the
-slot and submits one ordinary reverse job, so progress, errors, checkpoints,
+The operation layer also owns one **durable workspace-global undo list**, ordered by
+submission sequence and limited in steps and backup space (`ops.undo_max_steps`,
+`ops.undo_backup_max_mb`); panes, tabs, cursors, and frontends never own or select
+it. A safe undo durably consumes the newest step and submits one ordinary reverse job, so progress, errors, checkpoints,
 recovery, and listing invalidation use the same queue path as the original job.
 
 Receipts describe completed semantic effects for copy, move, rename,
@@ -304,7 +304,7 @@ editor binding. Command palette (`Ctrl+P`) is the discoverability backbone.
 | `cargo test` / `proptest` / `insta` | Unit, property, API snapshots |
 | `helm-cli` integration | Product wiring without UI |
 | Criterion + budgets | P1 regression |
-| Playwright (later) | Desktop presentation only |
+| Playwright | Desktop presentation only |
 | Clippy no-panic + coverage gates | P4 floors |
 
 Full taxonomy and CI structure: [ARCHITECTURE.md](ARCHITECTURE.md) §8.

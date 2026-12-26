@@ -13,7 +13,7 @@
 
 ```
 helm/
-├── docs/                      ← architecture, MVP plan, ADRs, agent index
+├── docs/                      ← architecture, guides, ADRs, agent index
 │   └── adr/
 ├── crates/
 │   ├── helm-api               ← frontend API types (commands, queries, events)
@@ -21,11 +21,13 @@ helm/
 │   ├── helm-vfs               ← VfsProvider + providers
 │   ├── helm-ops               ← operation engine
 │   ├── helm-platform          ← OS-specific integration
+│   ├── helm-vcs               ← Git and SVN through the installed clients
 │   └── helm-testkit           ← FakeVfs, fault injection, fixtures
 ├── apps/
 │   ├── helm-cli               ← headless client (tests, benches, scripting)
-│   ├── helm-desktop           ← Tauri + SolidJS (scaffold → first UI)
-│   └── helm-tui               ← ratatui terminal frontend (scaffold → second UI)
+│   ├── helm-desktop           ← Tauri + SolidJS desktop app
+│   ├── helm-elevate           ← one-shot helper for administrator retry
+│   └── helm-tui               ← ratatui terminal app
 ├── fixtures/                  ← shared fixture data (e.g. phase0 samples)
 ├── openspec/                  ← specs/ + changes/ (+ archive/)
 ├── AGENTS.md                  ← canonical agent instructions
@@ -78,15 +80,16 @@ cargo llvm-cov -p helm-platform --fail-under-lines 80 --summary-only
 
 Set `HELM_REQUIRE_SVN_TESTS=1` to make the `helm-cli` SVN integration test fail if `svn` or `svnadmin` is missing. Without it, the test skips when either tool is missing.
 
-Desktop/TUI shells are scaffolds until Phase 2+; don’t invent npm/Vite workflows until
-those apps land their frontend toolchains in-tree.
+The desktop frontend has its own npm project in `apps/helm-desktop/frontend`
+(`npm run typecheck`, `npm test`, `npm run build`).
 
 ### CI
 
-`.github/workflows/ci.yml` runs on Linux, Windows, and macOS: `fmt --check`, clippy
+`.github/workflows/ci.yml` starts only by hand for now; its push and pull-request
+triggers are commented out. It covers Linux, Windows, and macOS: `fmt --check`, clippy
 `-D warnings`, `cargo test --workspace` (minus the coverage-gated crates, whose
-suites run once inside their gate), and per-crate coverage gates. Empty UI shells
-are intentionally exempt from coverage floors until they gain real logic.
+suites run once inside their gate), and per-crate coverage gates. `helm-tui` has
+no coverage floor.
 
 ### Local VM safeguards
 
@@ -174,7 +177,7 @@ verification concurrency, but did not establish the cause of the earlier freeze.
 - **One change = one coherent outcome.** Don’t mix unrelated crate refactors with an
   unrelated CLI feature in one commit just because they happened together.
 - **Cross-cutting changes are one change.** When `helm-api` or VFS/listing semantics
-  change, update core, CLI (and later desktop/TUI), tests, and snapshots together — see
+  change, update core, CLI, desktop, TUI, tests, and snapshots together — see
   [../AGENTS.md](../AGENTS.md) § Ecosystem impact.
 - **Agents commit their work; they do not push** unless the user explicitly asks, or a
   Forge task has finished (then they merge into master, push and clean up). See
@@ -187,8 +190,7 @@ verification concurrency, but did not establish the cause of the earlier freeze.
 ## 5. Things to NOT do
 
 - ✗ **Don’t add a second package manager workspace** (npm/pnpm) at the repo root without
-  an ADR — when the SolidJS app lands, keep it scoped under `apps/helm-desktop` (or the
-  layout decided then).
+  an ADR — the SolidJS app keeps its own under `apps/helm-desktop/frontend`.
 - ✗ **Don’t let frontends depend on `helm-core` internals** — speak `helm-api` only.
 - ✗ **Don’t put `#[cfg(target_os)]` outside `helm-platform`.**
 - ✗ **Don’t serialize unbounded listings** over the desktop IPC bridge.
@@ -202,6 +204,6 @@ verification concurrency, but did not establish the cause of the earlier freeze.
 
 - **One Cargo workspace monorepo:** crates under `crates/`, apps under `apps/`.
 - Build/test/lint from the **root** with `cargo … --workspace` or `-p <name>`.
-- **`helm-cli` is the day-1 product loop**; UI apps fill in later.
+- **`helm-cli` is the product loop**: a feature it cannot drive is not finished.
 - Cross-cutting API/VFS changes update every consumer in one go.
 - Substantial work flows through **OpenSpec**; decisions per [decisions.md](decisions.md).

@@ -57,7 +57,7 @@ describe("global undo documentation contract", () => {
     expect(migration).toContain("Undo latest safe file job");
 
     for (const architecture of [conceptual, founding]) {
-      expect(architecture).toContain("workspace-global undo slot");
+      expect(architecture).toContain("workspace-global undo list");
       expect(architecture).toContain("submission sequence");
       expect(architecture).toContain("ordinary reverse job");
     }

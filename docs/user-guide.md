@@ -8,12 +8,10 @@ To run a command from a file pane, try the [Windows command line walkthrough](#t
 ## Install / open
 
 **From an installer** (when you have a release build): install the AppImage/deb,
-MSI, or macOS app from a GitHub Release, then launch Helm. Current tags are an
-**MVP candidate / early release** — not every MVP checklist item is green (see
-[MVP-PLAN.md](MVP-PLAN.md) §5). Early builds may be **unsigned** — see
-[packaging.md](packaging.md) for Gatekeeper/SmartScreen expectations and how
-signed builds will work once secrets are configured (signing is deferred for
-this candidate cut).
+MSI, or macOS app from a GitHub Release, then launch Helm. Installers are
+**unsigned**, so Windows and macOS warn before the first launch; see
+[packaging.md](packaging.md) for what to expect. Not every release has a file
+for every system.
 
 **From source** (developers):
 
@@ -2957,7 +2955,9 @@ turn it on or off, or **Alt+↑/↓** to change its place in the list. In the
 edit form, **Enter** applies the rule to your draft. The active pane preview
 shows what your draft matches. Press **Ctrl+S** to save.
 
-The desktop editor is planned for **Settings → File colours**, with **highlight** as a Settings search term.
+In the desktop app, open **Settings → File colours**. Choose **Add rule**, or
+edit, reorder and turn off the rules in the list. The preview shows which rule
+decides the colour of each visible file. Choose **Save rules** when it looks right.
 
 **Size and age.** Size conditions apply to files. The minimum includes the
 stated size and the maximum excludes it. Use units like `MB` for decimal sizes

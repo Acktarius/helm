@@ -10,8 +10,8 @@ Our goal is to make Helm the best file manager for developers and power
 users, from the first keystroke in a huge folder to the last file in a
 transfer. [Read what we strive for](docs/vision.md).
 
-Helm is an early release (MVP candidate). Status by phase is in
-[`docs/MVP-PLAN.md`](docs/MVP-PLAN.md) and [`docs/roadmap.md`](docs/roadmap.md).
+Helm has the features planned for its first public release. What remains is
+release testing: see [what is still open](docs/roadmap.md#9-release-readiness-review-2026-12-18).
 
 ## Frontends
 
