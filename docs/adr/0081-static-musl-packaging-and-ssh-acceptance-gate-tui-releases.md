@@ -1,6 +1,6 @@
 # 0081. Static musl packaging and a real-SSH acceptance loop gate TUI releases
 
-- **Status**: Accepted
+- **Status**: Superseded by ADR-0221
 - **Date**: 2026-08-24
 - **Area**: release / helm-tui
 - **Related**: openspec/changes/archive/2026-08-24-v2-c-release-gate/, ADR-0004 (remote core over ssh), docs/V2-PLAN.md V2-c

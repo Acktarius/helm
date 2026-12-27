@@ -216,8 +216,11 @@ license. Helm grants no linking exception for it. See [ADR-0031](adr/0031-rar-be
 
 [`THIRD-PARTY-NOTICES.txt`](../apps/helm-desktop/resources/THIRD-PARTY-NOTICES.txt)
 holds the licence texts of every Rust and JavaScript library Helm ships.
-Desktop bundles include it as a Tauri resource. The static TUI release
-publishes it beside the binary and checksum.
+Desktop bundles include it as a Tauri resource.
+
+`helm-tui` ships inside the Windows and Debian installers. There is no separate
+single-file Linux download
+([ADR-0221](adr/0221-no-static-linux-tui-download.md)).
 
 Rewrite it after every dependency change, and commit it with that change:
 

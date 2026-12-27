@@ -16,15 +16,6 @@ test('desktop installers include the GPL and third-party notices', () => {
   }
 });
 
-test('static TUI downloads include the license on tags and manual builds', () => {
-  const workflow = fs.readFileSync('.github/workflows/release.yml', 'utf8');
-  const tui = workflow.split('  tui-static:')[1];
-  assert.ok(tui.includes('cp LICENSE "dist/$name.LICENSE.txt"'));
-  const asset = 'dist/${{ steps.artifact.outputs.name }}.LICENSE.txt';
-  assert.ok(tui.includes('"' + asset + '"'));
-  assert.ok(tui.split('actions/upload-artifact@')[1].includes(asset));
-});
-
 test('only GPLv3-compatible library licences are accepted', async () => {
   const { isAccepted } = await import('../third-party-notices.mjs');
   for (const ok of [

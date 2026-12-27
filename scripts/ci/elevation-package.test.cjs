@@ -18,7 +18,6 @@ test('MSI includes all sidecars and both release paths use the override', () => 
   const workflow = fs.readFileSync('.github/workflows/release.yml', 'utf8');
   assert.equal((workflow.match(/args: .*package-msi.json/g)||[]).length,2);
   assert.match(workflow,/--no-default-features/);
-  assert.equal(workflow.split('  tui-static:').length,2);
-  assert.match(workflow.split('  tui-static:')[0], /Inspect per-machine MSI/);
+  assert.match(workflow, /Inspect per-machine MSI/);
   assert.ok(workflow.includes("org.helm.elevated-retry.policy$" + "'"));
 });

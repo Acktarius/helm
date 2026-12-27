@@ -67,7 +67,7 @@ See the [user guide](user-guide.md) for behavior and limits.
 | Networking | Built-in SFTP and credential/host-key handling, saved connections, discovery, local-first restore with retained unavailable remotes, exact SMB identity, persistent server browsing, and per-share controls | SMB credentials/mounts remain OS-owned; discovery cannot guarantee every server is reachable or discoverable; SFTP retry vs explicit SMB remount; no SMB offset-resume promise |
 | Network setup | Address-first Connect to server, preserved protocol drafts, explicit saving, invoking-pane continuity, share browsing/manual entry, selected-share disconnect | Linux disconnect covers supported GVfs mounts; Windows disconnect is mapped-drive-only; macOS share enumeration is unsupported |
 | Frontends | Desktop, CLI, and a TUI with browsing, operations, viewer, search, connection manager, and quick filter over shared core capabilities | Shared core does not establish identical presentation or live platform coverage |
-| Distribution | Installer workflow, CLI/native UI harnesses, fault/recovery tests, performance instruments, and static TUI packaging | Signing deployment, clean-machine acceptance, GPU coverage, and fresh release-window soak need separate evidence |
+| Distribution | Installer workflow, CLI/native UI harnesses, fault/recovery tests, and performance instruments | Signing deployment, clean-machine acceptance, GPU coverage, and fresh release-window soak need separate evidence |
 
 Corrections to the previous roadmap:
 

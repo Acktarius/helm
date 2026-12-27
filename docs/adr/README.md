@@ -84,7 +84,7 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | 0078 | Hotlist favorites use a separate immediate-write store | Accepted; amended by ADR-0119 | 2026-08-16 |
 | 0079 | Desktop file panel renders an optimistic cursor preview | Accepted | 2026-08-22 |
 | 0080 | Viewer search is bounded session state | Accepted | 2026-08-24 |
-| 0081 | Static musl packaging and a real-SSH acceptance loop gate TUI releases | Accepted | 2026-08-24 |
+| 0081 | Static musl packaging and a real-SSH acceptance loop gate TUI releases | Superseded by ADR-0221 | 2026-08-24 |
 | 0082 | Viewer focus is frontend state; document kinds are answer fields, not modes | Accepted | 2026-08-25 |
 | 0083 | F4 editor resolution uses platform fallbacks | Accepted | 2026-08-25 |
 | 0084 | Global undo is one durable operation slot | Accepted; amended by ADR-0186 | 2026-08-30 |
@@ -224,3 +224,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0218](0218-prove-large-copies-by-identity.md) | Prove large copies by their identity, without reading them | Accepted | 2026-12-26 |
 | [0219](0219-never-download-cloud-files-unasked.md) | Never download online-only cloud files unasked | Accepted | 2026-12-26 |
 | [0220](0220-windows-file-icons-by-default.md) | Start new Windows profiles with the system's file icons | Accepted | 2026-12-26 |
+| [0221](0221-no-static-linux-tui-download.md) | No separate static Linux download of helm-tui | Accepted | 2026-12-27 |
