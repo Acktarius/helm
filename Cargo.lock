@@ -2566,7 +2566,7 @@ dependencies = [
 
 [[package]]
 name = "helm-cli"
-version = "2.4.0"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -2636,7 +2636,7 @@ dependencies = [
 
 [[package]]
 name = "helm-desktop"
-version = "2.4.0"
+version = "0.9.0"
 dependencies = [
  "base64 0.22.1",
  "drag",
@@ -2741,7 +2741,7 @@ dependencies = [
 
 [[package]]
 name = "helm-tui"
-version = "2.4.0"
+version = "0.9.0"
 dependencies = [
  "crossterm",
  "helm-api",

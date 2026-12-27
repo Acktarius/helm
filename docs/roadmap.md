@@ -14,8 +14,8 @@ together with file-type icons and the Ext column. That is not a claim that
 release acceptance is complete.
 
 “First stable release” means a public release confidently recommended for daily
-work. The manifests are at `2.4.0`; which number the public release carries is
-an open owner decision ([§9](#9-release-readiness-review-2026-12-18)).
+work. The first public release is `0.9.0`, because `1.0` would promise a stable
+product (owner decision, 2026-12-27; [§9](#9-release-readiness-review-2026-12-18)).
 Implementation milestones, version numbers, and release evidence are separate facts.
 
 ## 1. Direction, audience, and strengths
@@ -194,7 +194,7 @@ Choose these against observed needs; do not automatically bundle them into a rel
 | R13 | General operation preview/dry-run | Extend comparison/sync preview to operations where it helps a meaningful user decision |
 | R14 | Plugin layer | Investigate Lua/WASM or another boundary after concrete extension needs emerge. Isolation, compatibility, packaging, and support are substantial work |
 | R15 | Thumbnail/grid browsing — delivered by [thumbnails-and-custom-columns](../openspec/changes/archive/2026-12-18-thumbnails-and-custom-columns/proposal.md) | `Ctrl+Shift+F1` grid with core-owned arrow navigation; bounded background decoding of visible local images and a memory-only cache (`ui.thumbnail_cache_max_mb`). Remote thumbnails and video frames are not included |
-| R31 | Marks for important folders | Help the eye find known folders in a long list, after v1.0. Favorite folders show the path bar's star in the pane, on by default with one switch; **Highlight this folder** colours one exact folder through a [file colour rule](user-guide.md#file-colours) | Core sets the favorite flag on returned rows from memory: literal folders only, no I/O, also in `helm-cli ls --json`. Extend colour rules with an exact-folder condition; no second list of marked folders. No automatic marks from visit statistics: they would shift without user action and expose habits on a shared screen. Choose the star position from a mockup, and test with hundreds of favorites before fixing the default |
+| R31 | Marks for important folders | Help the eye find known folders in a long list, after the first public release. Favorite folders show the path bar's star in the pane, on by default with one switch; **Highlight this folder** colours one exact folder through a [file colour rule](user-guide.md#file-colours) | Core sets the favorite flag on returned rows from memory: literal folders only, no I/O, also in `helm-cli ls --json`. Extend colour rules with an exact-folder condition; no second list of marked folders. No automatic marks from visit statistics: they would shift without user action and expose habits on a shared screen. Choose the star position from a mockup, and test with hundreds of favorites before fixing the default |
 
 Other strategic candidates remain: Helm Index, Ask Helm, watched-folder Rules,
 Helm Send, remote core over SSH, tags/collections, and portable mode. An internal
@@ -389,7 +389,8 @@ check them again before relying on them.
 | Continuous integration | The `CI` workflow is disabled in GitHub and its push and pull-request triggers are commented out in `.github/workflows/ci.yml`. Its last run on `master` was 2026-07-30 | Restore the triggers, enable the workflow and get one green run on `master` |
 | Release workflow | No tag run has succeeded. The runs for `v2.0.0`–`v2.2.0` never started because of an Actions billing block. The `v2.3.0` run failed on all three systems in the build step; the reported cause, a missing frontend lockfile, is fixed but the workflow has not been run since | One successful rehearsal of the tag path for every system the support statement names |
 | Published files | The `v2.3.0` release holds a Windows installer, a Debian package and a Windows terminal UI build, uploaded by hand. There is no macOS build, no AppImage and no static Linux terminal UI build | Build and test each file the release advertises, or leave it out of the support statement |
-| Version number | Manifests say `2.4.0` and the private repository has tags `v2.0.0`–`v2.3.0`. A `1.0` published beside them would sort below them | Owner decision: delete the private 2.x tags and releases before the repository becomes public and cut `1.0.0`, or release under the next 2.x or 3.0 number. Never publish 2.x tags beside a 1.0 |
+| Version number | Decided 2026-12-27: the first public release is `0.9.0`, and the manifests say so. The private repository still has tags `v2.0.0`–`v2.3.0`, which would sort above it | Never publish the 2.x tags or releases |
+| Repository contents | Scanned 2026-12-27: no passwords or keys in the history, and every shipped library's licence fits GPLv3. `docs/reports` holds real file names from the owner's work archive, also in the history | Do not make this repository public as it is; the owner decides how to clean or replace it |
 | G1 support statement | Not published. Not yet run on real machines: Windows and macOS drag to and from other programs, Linux and macOS Trash, administrator retry on installed Windows and Debian builds, live Everything, Spotlight and locate indexes, Windows and macOS SMB | Publish the supported systems; call a system a preview where its checks have not been run |
 | G2 soak | The last full-profile run is from 2026-08-11, with one scenario skipped under an operator waiver. Nothing covers the work since | A full-profile run that meets the [release rule](soak.md#release-rule) |
 | G3 installation | Installers are unsigned and Helm has no updater | A clean-machine install, upgrade and uninstall by someone other than the author; document the manual update path and the unsigned-installer warning |
