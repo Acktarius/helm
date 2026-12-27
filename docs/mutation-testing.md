@@ -87,7 +87,7 @@ cargo mutants -p helm-core -p helm-vfs --jobs 6 --timeout 60
 - `--timeout 60` — per-mutant test timeout, in seconds. **Not optional.**
   Arithmetic mutants inside loop counters (`at += 1` → `at *= 1`) produce
   infinite loops rather than failures; without a timeout the sweep hangs on
-  the first one. 19 mutants hit this — see [Timeouts](#timeouts).
+  the first one. 19 mutants hit this — see [Timeouts](#timeouts-19).
 - `-o <dir>` — write `mutants.out/` somewhere other than the repo root. The
   repo root is `.gitignore`d for it either way, but keeping run artefacts out
   of the working tree makes "did the sweep leave anything behind?" a trivial

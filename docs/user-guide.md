@@ -3240,7 +3240,7 @@ permanent purge, the report adds up the logical sizes of regular files removed.
 The change in available disk space can differ for sparse files and hard links.
 See the [managed-folder walkthrough](running-helm.md#managed-folders).
 
-Use a [managed tool session](running-helm.md#start-a-tool-session) to give
+Use a [managed tool session](running-helm.md#start-a-tool-session-and-shell-hooks) to give
 each shell or agent its own temporary folder. Enable profiles for tools
 whose cache paths you want Helm to supply, or turn on **Auto-configure tools**
 when adding a unified location. For Cargo, each worktree gets its own build
