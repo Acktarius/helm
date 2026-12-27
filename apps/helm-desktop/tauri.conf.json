@@ -5,7 +5,7 @@
   "identifier": "dev.helm.desktop",
   "build": {
     "frontendDist": "frontend/dist",
-    "beforeBuildCommand": "npm --prefix frontend ci && npm --prefix frontend run build"
+    "beforeBuildCommand": "npm ci && npm run build"
   },
   "app": {
     "withGlobalTauri": true,

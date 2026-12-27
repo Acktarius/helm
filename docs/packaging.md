@@ -10,10 +10,13 @@ Related: [`.github/workflows/release.yml`](../.github/workflows/release.yml),
 
 ## Local build
 
-Work from `apps/helm-desktop` (Tauri config root). The default
-`beforeBuildCommand` expects that cwd — invoking the CLI from
-`apps/helm-desktop/frontend` makes `npm --prefix frontend` resolve to a nested
-`frontend/frontend` and fail.
+Local builds are for testing only. **Publish only files built by the release
+workflow**: programs built on your own computer contain its user folder path,
+including your user name, in error messages from Rust and C libraries.
+
+Work from `apps/helm-desktop` (Tauri config root). Tauri starts
+`beforeBuildCommand` in the folder that holds `package.json`
+(`apps/helm-desktop/frontend`), whichever folder you call it from.
 
 ### Prerequisites
 
@@ -190,7 +193,8 @@ first. Call a system a preview where its checks have not been run.
    [soak.md](soak.md) (human process gate — packaging CI does not replace it).
 2. Push a version tag matching `v*.*.*` (from the intended commit on `master`).
 3. Wait for `release.yml` to finish; open the **draft** GitHub Release.
-4. Verify installer artifacts for each OS; note whether builds are still
+4. Use only the files this workflow attached, never a local build (see
+   [Local build](#local-build)). Verify installer artifacts for each OS; note whether builds are still
    unsigned (secrets not configured) and say so in the release notes.
 5. Publish the Release only when ready; clean up abandoned drafts deliberately.
 

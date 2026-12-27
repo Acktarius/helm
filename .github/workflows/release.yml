@@ -80,8 +80,8 @@ jobs:
         with:
           workspaces: apps/helm-desktop -> target
 
-      # beforeBuildCommand in tauri.conf.json runs npm ci + build from
-      # projectPath (apps/helm-desktop). No separate frontend step required.
+      # beforeBuildCommand in tauri.conf.json runs npm ci + build; Tauri starts
+      # it in apps/helm-desktop/frontend. No separate frontend step required.
 
       - name: Check third-party licence notices
         if: runner.os == 'Linux'
