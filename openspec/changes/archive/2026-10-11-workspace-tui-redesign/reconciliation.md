@@ -138,7 +138,7 @@ The main `helm-tui` spec has legacy `Query::Find`, absolute-highlight/index jump
 and legacy-query resume/cancel wording under “Search results remain bounded and
 core authoritative,” “Search result navigation and actions preserve ownership,”
 “Alt+F7 hides and resumes while Escape cancels,” and resize preservation. Current
-[`app.rs`](../../../apps/helm-tui/src/app.rs) already reads `FindStatus` and
+[`app.rs`](../../../../apps/helm-tui/src/app.rs) already reads `FindStatus` and
 `FindResults` in `query_find` and dispatches stable-hit actions. Reconcile
 those requirement/scenario words with the current typed contract during the
 Find implementation/spec update; retain every bounded-window, hidden polling,
@@ -194,7 +194,7 @@ Executed `openspec status --change workspace-tui-redesign --json` successfully
 Its `isComplete` flag describes artifact readiness, not implemented task status.
 Archive/task and ancestry checks above passed, and typed names were checked in
 [`lib.rs`](../../../../crates/helm-api/src/lib.rs),
-[`favorites.rs`](../../../crates/helm-api/src/favorites.rs) and `routes.rs`
+[`favorites.rs`](../../../../crates/helm-api/src/favorites.rs) and `routes.rs`
 against the main specs and existing TUI call sites.
 
 Baseline predicate corrections and their actual captured outcomes are recorded
