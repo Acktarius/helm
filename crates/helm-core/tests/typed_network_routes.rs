@@ -380,6 +380,8 @@ fn remote_disconnect_review_rust_003_checks_later_find_roots_and_clears_local_fe
                 ws.find_session().is_none(),
                 "later remote root must cancel the session"
             );
+            // The tab lists its directory again in the background.
+            wait_listing(&ws, PaneSide::Left);
             let restored = window(&mut ws);
             assert_ne!(
                 restored.source_id, session,

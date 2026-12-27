@@ -1250,7 +1250,9 @@ mod tests {
     }
 
     fn wait_complete(session: &crate::session::ListingSession) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Only a ceiling: unlocking an encrypted 7z takes seconds in a debug
+        // build, and longer on a busy computer.
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !session.is_complete() && Instant::now() < deadline {
             std::thread::yield_now();
         }
