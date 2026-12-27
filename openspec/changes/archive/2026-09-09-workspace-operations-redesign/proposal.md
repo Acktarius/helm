@@ -29,14 +29,14 @@ None; extend the existing domain capabilities.
 
 Touches helm-ops, helm-core dispatch, helm-api/schema/generated bindings, helm-cli, desktop queue/overlays/styles and affected TUI consumers, tests, specs and user/developer documentation. No new dependency, daemon, setting, environment variable, theme default or listing-density change is planned. Keep existing query/command shapes working through additive APIs; update exhaustive consumers and snapshots together.
 
-Depends on `workspace-shell-redesign` finishing and syncing its queue-ui requirement before this change is implemented or archived. This follow-on replaces the shell's aggregate-only multiple-job presentation; it does not reopen its completed tasks. Read [delivery order](../../../design/workspace-refresh/PLAN.md), [operations design and four mockups](../../../design/workspace-refresh/OPERATIONS.md), and [visual contract](../../../design/workspace-refresh/VISUAL-CONTRACT.md). New mockups remain proposed references; this planning request does not assert exact-image approval or runtime completion.
+Depends on `workspace-shell-redesign` finishing and syncing its queue-ui requirement before this change is implemented or archived. This follow-on replaces the shell's aggregate-only multiple-job presentation; it does not reopen its completed tasks. Read [delivery order](../../../../design/workspace-refresh/PLAN.md), [operations design and four mockups](../../../../design/workspace-refresh/OPERATIONS.md), and [visual contract](../../../../design/workspace-refresh/VISUAL-CONTRACT.md). New mockups remain proposed references; this planning request does not assert exact-image approval or runtime completion.
 
 ## Non-goals
 
-Downstream [workspace-network-recovery](../workspace-network-recovery/proposal.md)
+Downstream [workspace-network-recovery](../2026-09-19-workspace-network-recovery/proposal.md)
 will consume this queue/detail observation for provider-owned retry and location
-links, after the [network browser](../workspace-network-browser/proposal.md) and
-[connections](../workspace-network-connections/proposal.md) changes. Those changes
+links, after the [network browser](../2026-09-13-workspace-network-browser/proposal.md) and
+[connections](../2026-09-14-workspace-network-connections/proposal.md) changes. Those changes
 own the new network behavior; this change's 31 tasks and execution scope remain
 unchanged.
 

@@ -1,6 +1,6 @@
 ## Why
 
-Users want expired folders cleaned up, but deleting the wrong folder (one a process still uses, one with unpushed work, one reached through a link) loses data. Before Helm changes anything, it must decide safely and show exactly what it would do and why. Plan: [managed-folders-plan](../../../docs/managed-folders-plan.md), increment 3.
+Users want expired folders cleaned up, but deleting the wrong folder (one a process still uses, one with unpushed work, one reached through a link) loses data. Before Helm changes anything, it must decide safely and show exactly what it would do and why. Plan: [managed-folders-plan](../../../../docs/managed-folders-plan.md), increment 3.
 
 ## What Changes
 

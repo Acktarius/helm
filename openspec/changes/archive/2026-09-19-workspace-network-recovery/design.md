@@ -2,7 +2,7 @@
 
 The browser slice supplies typed routes and persisted remote intent; the connections slice supplies record IDs and bounded attempts. Today workspace restore falls back to a local safe root when a remote cannot open, SFTP retries inside its reusable connection handle, and the operations redesign supplies active/history/detail observation.
 
-This slice consumes all predecessors after they complete and sync. It modifies existing restore/startup requirements explicitly, rather than pretending retained remote routes already ship. Read [proposal](proposal.md), [NETWORKING](../../../design/workspace-refresh/NETWORKING.md) and [operations design](../workspace-operations-redesign/design.md).
+This slice consumes all predecessors after they complete and sync. It modifies existing restore/startup requirements explicitly, rather than pretending retained remote routes already ship. Read [proposal](proposal.md), [NETWORKING](../../../../design/workspace-refresh/NETWORKING.md) and [operations design](../2026-09-09-workspace-operations-redesign/design.md).
 
 ## Goals / Non-Goals
 

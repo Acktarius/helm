@@ -33,5 +33,5 @@ Total Commander users routinely press `F4` on a config file over SFTP or a text 
 
 ## Decision record
 
-- [ADR-0191: Track remote and archive edits as private sessions](../../../docs/adr/0191-tracked-remote-and-archive-edit-sessions.md) (amends [ADR-0044](../../../docs/adr/0044-external-editor-platform-port.md))
+- [ADR-0191: Track remote and archive edits as private sessions](../../../../docs/adr/0191-tracked-remote-and-archive-edit-sessions.md) (amends [ADR-0044](../../../../docs/adr/0044-external-editor-platform-port.md))
 

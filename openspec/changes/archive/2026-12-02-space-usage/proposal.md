@@ -44,4 +44,4 @@ Users want to see what eats the most space in the folder they are in (the WinDir
 
 ## Decision record
 
-- [ADR-0156: Retained workspace space-usage scan behind an optional core handle](../../../docs/adr/0156-retained-space-usage-scan.md)
+- [ADR-0156: Retained workspace space-usage scan behind an optional core handle](../../../../docs/adr/0156-retained-space-usage-scan.md)

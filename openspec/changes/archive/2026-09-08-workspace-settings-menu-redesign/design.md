@@ -3,7 +3,7 @@
 The toolbar currently projects `ui.settings_open`, `ui.help_open` and
 `ui.theme_cycle` from the live registry. Appearance already loads and persists
 settings through typed core commands. The approved shell/settings identity and
-[Settings/help design](../../../design/workspace-refresh/SETTINGS-HELP.md) govern
+[Settings/help design](../../../../design/workspace-refresh/SETTINGS-HELP.md) govern
 materials and behavior. S01–S07 are proposed compositions, not runtime captures.
 
 ## Goals / Non-Goals

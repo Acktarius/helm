@@ -44,7 +44,7 @@ Remote files are exportable only where a provider exposes an OS path, such as an
 
 ## References
 
-- [Change proposal](../../openspec/changes/desktop-file-tools/proposal.md)
+- [Change proposal](../../openspec/changes/archive/2026-09-05-desktop-file-tools/proposal.md)
 - [Microsoft shell clipboard formats](https://learn.microsoft.com/en-us/windows/win32/shell/clipboard)
 - [AppKit pasteboard](https://developer.apple.com/documentation/appkit/nspasteboard)
 - [Wayland clipboard crate guidance](https://docs.rs/wl-clipboard-rs/latest/wl_clipboard_rs/)

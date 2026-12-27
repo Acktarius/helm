@@ -3,8 +3,8 @@
 Proposed September 8, 2026 from the user's four screenshots. This completes
 the desktop refresh at order **8a**, after network recovery and before TUI
 order 9. [PLAN.md](PLAN.md) owns sequencing; the
-[change](../../openspec/changes/workspace-find-redesign/proposal.md) and
-[tasks](../../openspec/changes/workspace-find-redesign/tasks.md) own delivery.
+[change](../../openspec/changes/archive/2026-09-30-workspace-find-redesign/proposal.md) and
+[tasks](../../openspec/changes/archive/2026-09-30-workspace-find-redesign/tasks.md) own delivery.
 Mode: Operate — locate files, inspect matches, then return to normal file work.
 
 ## What the screenshots and code show

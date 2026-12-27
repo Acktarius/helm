@@ -1,6 +1,6 @@
 ## Why
 
-Every tool and agent picks its own temp, cache and build folders, so outputs land at drive roots and parallel agents collide. Sharing one Cargo target folder between worktrees corrupts builds; separate ad hoc targets fill the disk. Users need one place that hands each session its folders and environment, and a way to teach Helm about a new tool without waiting for a release. Plan: [managed-folders-plan](../../../docs/managed-folders-plan.md), increment 2.
+Every tool and agent picks its own temp, cache and build folders, so outputs land at drive roots and parallel agents collide. Sharing one Cargo target folder between worktrees corrupts builds; separate ad hoc targets fill the disk. Users need one place that hands each session its folders and environment, and a way to teach Helm about a new tool without waiting for a release. Plan: [managed-folders-plan](../../../../docs/managed-folders-plan.md), increment 2.
 
 ## What Changes
 

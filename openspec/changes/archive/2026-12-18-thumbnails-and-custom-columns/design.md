@@ -1,6 +1,6 @@
 ## Context
 
-See `proposal.md` and `docs/roadmap.md` R4, R9, R15. ADR-0096 and ADR-0098 keep enrichment off the listing critical path: render the listing from directory entries at once and fill icons and metadata later, for visible rows only. This change applies that rule to thumbnails and column sets. The decision record is [ADR-0211](../../../docs/adr/0211-lazy-visible-window-enrichment-for-thumbnails-and-column-sets.md).
+See `proposal.md` and `docs/roadmap.md` R4, R9, R15. ADR-0096 and ADR-0098 keep enrichment off the listing critical path: render the listing from directory entries at once and fill icons and metadata later, for visible rows only. This change applies that rule to thumbnails and column sets. The decision record is [ADR-0211](../../../../docs/adr/0211-lazy-visible-window-enrichment-for-thumbnails-and-column-sets.md).
 
 ## Goals / Non-Goals
 

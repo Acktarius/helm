@@ -58,7 +58,7 @@ macOS drives Finder through `osascript`, so the first `support()` call may raise
 
 ## References
 
-- [Change proposal](../../openspec/changes/system-file-properties/proposal.md)
+- [Change proposal](../../openspec/changes/archive/2026-09-06-system-file-properties/proposal.md)
 - [freedesktop `org.freedesktop.FileManager1`](https://www.freedesktop.org/wiki/Specifications/file-manager-interface/)
 - [`SHObjectProperties`](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shobjectproperties)
 - [Apple Events and the Automation privacy prompt](https://developer.apple.com/documentation/security/updating_mac_software_to_use_the_automation_permission)

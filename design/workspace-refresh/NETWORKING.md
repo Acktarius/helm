@@ -306,34 +306,33 @@ identical OS dialogs. Native OS sign-in windows are not drawn as Helm screens.
 
 ## Mockups and state coverage
 
-Every link below is a separate generated PNG. They illustrate the proposed
-composition and synthetic data; text contracts govern correctness. Exact
-prompts and inputs are in [network-prompts.json](network-prompts.json).
+Each state below had a generated concept image with synthetic data. The images
+are not part of the public repository; the text contracts govern correctness.
 
 | ID | Screen/state | Mockup |
 | --- | --- | --- |
-| N01 | Known-location switcher | [Locations](network-locations.png) |
-| N02 | Saved and connected endpoints | [Network browser](network-browser.png) |
-| N03 | Server shares and keyboard context menu | [Shares](network-shares.png) |
-| N04 | Successful empty discovery | [No nearby servers](network-empty.png) |
-| N05 | Discovery loading with partial results/error | [Partial discovery](network-discovery-partial.png) |
-| N06 | SMB manual setup and saving | [Connect SMB](network-connect-smb.png) |
-| N07 | SFTP manual setup | [Connect SFTP](network-connect-sftp.png) |
-| N08 | Missing/rejected credentials | [Sign in](network-sign-in.png) |
-| N09 | First-seen server identity | [Verify server](network-trust-server.png) |
-| N10 | Changed server identity; blocked | [Identity changed](network-key-changed.png) |
-| N11 | Connecting; external system sign-in pending | [Waiting for system](network-os-sign-in.png) |
-| N12 | Connected ordinary file browsing | [Remote workspace](network-connected.png) |
-| N13 | SFTP interrupted connection; bounded retry | [Reconnecting](network-reconnecting.png) |
-| N14 | SFTP retries exhausted; intended path retained | [Unavailable](network-unavailable.png) |
-| N15 | Saved-location management and editing | [Saved locations](network-saved.png) |
-| N16 | Busy disconnect refused | [Location in use](network-disconnect-busy.png) |
-| N17 | Unsupported service discovered | [Connection options](network-unsupported.png) |
-| N18 | Invalid address/field validation | [Invalid port](network-invalid-address.png) |
-| N19 | Several mounts for one endpoint | [Choose mount](network-mount-choice.png) |
-| N20 | Connected successfully; shortcut save failed | [Save failed](network-save-failed.png) |
-| N21 | Forget a shortcut without disconnecting | [Forget location](network-forget.png) |
-| N22 | Cancelled/failed enumeration retains known shares | [Share browse incomplete](network-share-error.png) |
+| N01 | Known-location switcher | Locations |
+| N02 | Saved and connected endpoints | Network browser |
+| N03 | Server shares and keyboard context menu | Shares |
+| N04 | Successful empty discovery | No nearby servers |
+| N05 | Discovery loading with partial results/error | Partial discovery |
+| N06 | SMB manual setup and saving | Connect SMB |
+| N07 | SFTP manual setup | Connect SFTP |
+| N08 | Missing/rejected credentials | Sign in |
+| N09 | First-seen server identity | Verify server |
+| N10 | Changed server identity; blocked | Identity changed |
+| N11 | Connecting; external system sign-in pending | Waiting for system |
+| N12 | Connected ordinary file browsing | Remote workspace |
+| N13 | SFTP interrupted connection; bounded retry | Reconnecting |
+| N14 | SFTP retries exhausted; intended path retained | Unavailable |
+| N15 | Saved-location management and editing | Saved locations |
+| N16 | Busy disconnect refused | Location in use |
+| N17 | Unsupported service discovered | Connection options |
+| N18 | Invalid address/field validation | Invalid port |
+| N19 | Several mounts for one endpoint | Choose mount |
+| N20 | Connected successfully; shortcut save failed | Save failed |
+| N21 | Forget a shortcut without disconnecting | Forget location |
+| N22 | Cancelled/failed enumeration retains known shares | Share browse incomplete |
 
 N13–N14 specifically illustrate **SFTP Work server at devbox.local**. Their
 transfer observation needs explicit bounded provider/operation events in the

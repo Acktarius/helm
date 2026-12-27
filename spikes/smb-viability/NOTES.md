@@ -19,8 +19,6 @@ clearly production-ready (see ADR-0038).
 | [`smb`](https://crates.io/crates/smb) | ~540 days | MIT | Older pure-Rust client; sequential I/O (slow transfers per `smb2` author); still 0.x. Compiles in this spike (`compile-check/`). |
 | [`pavao`](https://crates.io/crates/pavao) | ~4 years | MIT on 0.2.16 (earlier GPL-3.0) | Wraps **libsmbclient** — native dep + GPL contamination risk for default Helm binary. Rejected. |
 
-Raw metadata snapshots: `crate-smb.json`, `crate-smb2.json`, `crate-pavao.json`.
-
 ## Compile check
 
 `compile-check/` depends on `smb = "0.11"` and `cargo check` succeeded

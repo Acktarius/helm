@@ -131,5 +131,5 @@ and contrast floors in this ADR stay.
 - [ADR-0049](0049-theme-data-attribute-before-first-render.md)
 - [ADR-0050](0050-motion-budget-chrome-never-rows.md)
 - [ADR-0098](0098-cache-name-derived-themed-icons-off-listing.md)
-- [Change proposal](../../openspec/changes/workspace-visual-foundation/proposal.md)
+- [Change proposal](../../openspec/changes/archive/2026-09-07-workspace-visual-foundation/proposal.md)
 - [Visual contract](../../design/workspace-refresh/VISUAL-CONTRACT.md)

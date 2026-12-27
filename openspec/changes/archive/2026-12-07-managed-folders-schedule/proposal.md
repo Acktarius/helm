@@ -1,6 +1,6 @@
 ## Why
 
-Cleanup only works if it happens without the user remembering it. Helm has no daemon by design, so a daily check needs the operating system's own user scheduler. Plan: [managed-folders-plan](../../../docs/managed-folders-plan.md), increment 6.
+Cleanup only works if it happens without the user remembering it. Helm has no daemon by design, so a daily check needs the operating system's own user scheduler. Plan: [managed-folders-plan](../../../../docs/managed-folders-plan.md), increment 6.
 
 ## What Changes
 

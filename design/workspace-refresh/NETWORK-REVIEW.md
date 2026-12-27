@@ -23,6 +23,8 @@ See [enumerated corrections](NETWORKING.md#enumerated-concept-corrections).
 
 ## Artifact checks
 
+The images were later left out of the public repository.
+
 - All 22 final images are valid 1536×1024 PNGs; PNG chunk checksums pass.
 - All new design/walkthrough links resolve, with one separate file per N01–N22.
 - Every final PNG embeds its exact final generation/edit prompt. The manifest

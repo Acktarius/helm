@@ -1,13 +1,13 @@
 ## Context
 
-This is order 9 of [workspace-refresh](../../../design/workspace-refresh/PLAN.md),
+This is order 9 of [workspace-refresh](../../../../design/workspace-refresh/PLAN.md),
 after `workspace-favorites-navigation` (8b) completes and syncs, transitively after Find (8a). The user asked for a
 terminal redesign comparable in quality to the desktop. The existing terminal
 has shared core behavior, bounded windows, four themes and real PTY loops, but
 its file rows, status prompts and task screens need a coherent composition.
 
-[TUI.md](../../../design/workspace-refresh/TUI.md) defines geometry, state,
-screen coverage and acceptance. [tui-preview.html](../../../design/workspace-refresh/tui-preview.html)
+[TUI.md](../../../../design/workspace-refresh/TUI.md) defines geometry, state,
+screen coverage and acceptance. [tui-preview.html](../../../../design/workspace-refresh/tui-preview.html)
 provides synthetic, switchable screen studies, not runtime evidence.
 
 ## Goals / Non-Goals

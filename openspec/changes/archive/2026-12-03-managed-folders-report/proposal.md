@@ -1,6 +1,6 @@
 ## Why
 
-Developers, test runners and coding agents create temporary, scratch and evidence folders wherever is convenient: drive roots, sibling folders of repositories, ad hoc `tmp` and `XXX` folders. Nothing records why a folder exists or how long it should live, so nobody dares to delete it and disks fill up. Plan: [managed-folders-plan](../../../docs/managed-folders-plan.md), increment 1.
+Developers, test runners and coding agents create temporary, scratch and evidence folders wherever is convenient: drive roots, sibling folders of repositories, ad hoc `tmp` and `XXX` folders. Nothing records why a folder exists or how long it should live, so nobody dares to delete it and disks fill up. Plan: [managed-folders-plan](../../../../docs/managed-folders-plan.md), increment 1.
 
 ## What Changes
 
@@ -12,8 +12,8 @@ Developers, test runners and coding agents create temporary, scratch and evidenc
 - `helm-cli managed new <kind> --why …` creates a folder with its lease in an allocate root and prints the path.
 - `helm-cli managed pin|unpin|adopt <path>`. `adopt` writes a lease for an existing folder with an explicitly chosen kind; Helm never assigns an expiry on its own.
 
-- `helm-cli managed config show|validate|add-root|remove-root|set|add-kind|remove-kind` changes configuration without editing files. Every command supports `--json`; every write supports `--dry-run`, which prints the exact change without writing. `helm-cli managed describe --json` lists every setting with its plain-language label, description, allowed values and default, so an LLM agent can explain and change settings for a person ([agent-settings-guide](../../../docs/agent-settings-guide.md)).
-- Error messages name the file, the setting, the problem and a fix. User-facing labels follow the vocabulary in [settings-ux](../../../docs/settings-ux.md).
+- `helm-cli managed config show|validate|add-root|remove-root|set|add-kind|remove-kind` changes configuration without editing files. Every command supports `--json`; every write supports `--dry-run`, which prints the exact change without writing. `helm-cli managed describe --json` lists every setting with its plain-language label, description, allowed values and default, so an LLM agent can explain and change settings for a person ([agent-settings-guide](../../../../docs/agent-settings-guide.md)).
+- Error messages name the file, the setting, the problem and a fix. User-facing labels follow the vocabulary in [settings-ux](../../../../docs/settings-ux.md).
 
 No cleanup actions in this change.
 

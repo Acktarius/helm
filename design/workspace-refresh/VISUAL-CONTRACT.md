@@ -297,7 +297,7 @@ is altered.
 
 ## Network proposal scope — September 8, 2026
 
-The [network design](NETWORKING.md) and [N01–N22 mockups](NETWORK-MOCKUPS.md)
+The [network design](NETWORKING.md) and its N01–N22 states
 are additional proposed surfaces. They do not change the approval status of the
 original Daylight/Night/Appearance images, the latest pane density corrections,
 or completed shell/settings acceptance. Preserve existing shell geometry,

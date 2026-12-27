@@ -1,6 +1,6 @@
 ## Why
 
-A reviewed plan is only useful if Helm can carry it out without risking data: undoably, rechecking every safety condition at the last moment, and surviving a crash in the middle. Plan: [managed-folders-plan](../../../docs/managed-folders-plan.md), increment 4.
+A reviewed plan is only useful if Helm can carry it out without risking data: undoably, rechecking every safety condition at the last moment, and surviving a crash in the middle. Plan: [managed-folders-plan](../../../../docs/managed-folders-plan.md), increment 4.
 
 ## What Changes
 

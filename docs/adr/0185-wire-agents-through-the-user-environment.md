@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-12-08
 - **Area**: Managed folders (`helm-platform`, `helm-core`, `helm-api`, `helm-cli`, `helm-desktop`, `helm-tui`)
-- **Related**: [managed-agent-wiring](../../openspec/changes/managed-agent-wiring/), [ADR-0165](0165-tool-profiles-are-data-only-environment-maps.md), [ADR-0182](0182-unify-managed-roots-shell-hooks-and-undoable-intake.md) (supersedes its rejection of `HKCU\Environment` writes)
+- **Related**: managed-agent-wiring, [ADR-0165](0165-tool-profiles-are-data-only-environment-maps.md), [ADR-0182](0182-unify-managed-roots-shell-hooks-and-undoable-intake.md) (supersedes its rejection of `HKCU\Environment` writes)
 
 ## Context
 

@@ -9,19 +9,19 @@ presentation or its product loops have been implemented.
 
 ## Verified archive and commit chain
 
-[The delivery plan](../../../design/workspace-refresh/PLAN.md) fixes the
+[The delivery plan](../../../../design/workspace-refresh/PLAN.md) fixes the
 sequence below. Each archive exists, each archived `tasks.md` has no unchecked
 tasks, and `git merge-base --is-ancestor <commit> HEAD` returned zero for every
 listed archive commit.
 
 | Order | Archived change | Archive commit |
 | --- | --- | --- |
-| 5 | [Operations](../archive/2026-09-09-workspace-operations-redesign/proposal.md) | `bd7ae176` |
-| 6 | [Network browser](../archive/2026-09-13-workspace-network-browser/proposal.md) | `aff30881` |
-| 7 | [Network connections](../archive/2026-09-14-workspace-network-connections/proposal.md) | `79eec8d5` |
-| 8 | [Network recovery](../archive/2026-09-19-workspace-network-recovery/proposal.md) | `90a936fa` |
-| 8a | [Find](../archive/2026-09-30-workspace-find-redesign/proposal.md) | `24e45c39` |
-| 8b | [Favorites](../archive/2026-10-07-workspace-favorites-navigation/proposal.md) | `12958a37` |
+| 5 | [Operations](../2026-09-09-workspace-operations-redesign/proposal.md) | `bd7ae176` |
+| 6 | [Network browser](../2026-09-13-workspace-network-browser/proposal.md) | `aff30881` |
+| 7 | [Network connections](../2026-09-14-workspace-network-connections/proposal.md) | `79eec8d5` |
+| 8 | [Network recovery](../2026-09-19-workspace-network-recovery/proposal.md) | `90a936fa` |
+| 8a | [Find](../2026-09-30-workspace-find-redesign/proposal.md) | `24e45c39` |
+| 8b | [Favorites](../2026-10-07-workspace-favorites-navigation/proposal.md) | `12958a37` |
 
 The archive commits for orders 5–8a include main-spec synchronization. Favorites
 synced its main specs in `6130790a` (`feat(favorites): add durable search and pane
@@ -29,12 +29,12 @@ navigation`), received revision/remote-path audit fixes in `4e02d31c`, then
 archived in `12958a37`. Both preceding Favorites commits are also ancestors of
 HEAD. Its archive proposal links ADR-0119 and ADR-0120; Find links ADR-0117 and
 ADR-0118. The final
-[TUI handoff](../../../design/workspace-refresh/TUI.md) describes both deliveries.
+[TUI handoff](../../../../design/workspace-refresh/TUI.md) describes both deliveries.
 
 ## Queue and operation observations
 
-[Queue UI](../../specs/queue-ui/spec.md) and
-[frontend API](../../specs/frontend-api/spec.md), especially “Typed operation
+[Queue UI](../../../specs/queue-ui/spec.md) and
+[frontend API](../../../specs/frontend-api/spec.md), especially “Typed operation
 observation is bounded and frontend-neutral,” govern the shared data consumed by
 terminal activity, Active/History, details and conflict presentation.
 
@@ -64,7 +64,7 @@ terminal activity, Active/History, details and conflict presentation.
   acknowledgement addresses the observed issue version and cannot erase newer
   issues. Undo remains governed by `Query::Undo` and its actual refusal reason.
 
-The incumbent [helm-tui spec](../../specs/helm-tui/spec.md) still names
+The incumbent [helm-tui spec](../../../specs/helm-tui/spec.md) still names
 “aggregate queue progress.” The [redesign delta](specs/helm-tui/spec.md) moves
 activity to bounded authoritative observations and separately named jobs. Retain
 the existing scenarios for active-only progress, parked-work priority, unknown
@@ -73,15 +73,15 @@ Desktop drawer/modal geometry does not prescribe terminal geometry.
 
 ## Typed routes, attempts and recovery
 
-[Frontend API](../../specs/frontend-api/spec.md) and
-[remote recovery](../../specs/remote-recovery/spec.md) retain separate file,
+[Frontend API](../../../specs/frontend-api/spec.md) and
+[remote recovery](../../../specs/remote-recovery/spec.md) retain separate file,
 catalogue and unavailable route meanings. `PaneRoute` is defined in
-[`routes.rs`](../../../crates/helm-api/src/routes.rs), not inferred from a path
+[`routes.rs`](../../../../crates/helm-api/src/routes.rs), not inferred from a path
 label. Network/server windows retain their 64-default/256-maximum and count-only
 contract; file-only actions cannot treat them as the former directory listing.
 
 Saved connections have stable record IDs. The
-[attempt contract](../../specs/connection-attempts/spec.md) caps pending attempts
+[attempt contract](../../../specs/connection-attempts/spec.md) caps pending attempts
 and subscribers per attempt at 32 each, with 128 retained terminal results.
 `Query::ConnectionAttempts` and
 `ConnectionAttempt` expose the shared coordinator's bounded typed snapshots,
@@ -109,9 +109,9 @@ First-seen trust, changed-key refusal and secret-clearing behavior remain intact
 
 ## Find handoff and legacy wording to reconcile
 
-[Find files](../../specs/find-files/spec.md),
-[frontend API](../../specs/frontend-api/spec.md) and the September 30
-[handoff](../../../design/workspace-refresh/TUI.md) require `Query::FindStatus`
+[Find files](../../../specs/find-files/spec.md),
+[frontend API](../../../specs/frontend-api/spec.md) and the September 30
+[handoff](../../../../design/workspace-refresh/TUI.md) require `Query::FindStatus`
 for running/stopped/exhausted/failed outcome and coverage, and `Query::FindResults`
 for bounded refined pages with stable session/hit IDs. `find.set_cursor` and
 `find.jump {session, hit}` address those identities, not whichever row currently
@@ -148,10 +148,10 @@ discard stable-hit identity.
 
 ## Favorites and folder navigation
 
-[Hotlist store](../../specs/hotlist-store/spec.md),
-[folder navigation](../../specs/folder-navigation/spec.md) and
-[frontend API](../../specs/frontend-api/spec.md) are synced authoritative
-contracts. [`helm-api`](../../../crates/helm-api/Cargo.toml) is 0.2.0 with the
+[Hotlist store](../../../specs/hotlist-store/spec.md),
+[folder navigation](../../../specs/folder-navigation/spec.md) and
+[frontend API](../../../specs/frontend-api/spec.md) are synced authoritative
+contracts. [`helm-api`](../../../../crates/helm-api/Cargo.toml) is 0.2.0 with the
 explicit breaking paged Hotlist/stable-ID change; bundled consumers rebuild
 together. The incumbent TUI consumes bounded records and truthfully leaves the
 full picker/manager presentation to this redesign.
@@ -193,12 +193,12 @@ Executed `openspec status --change workspace-tui-redesign --json` successfully
 (exit 0): proposal, design, specs and tasks planning artifacts are complete.
 Its `isComplete` flag describes artifact readiness, not implemented task status.
 Archive/task and ancestry checks above passed, and typed names were checked in
-[`lib.rs`](../../../crates/helm-api/src/lib.rs),
+[`lib.rs`](../../../../crates/helm-api/src/lib.rs),
 [`favorites.rs`](../../../crates/helm-api/src/favorites.rs) and `routes.rs`
 against the main specs and existing TUI call sites.
 
 Baseline predicate corrections and their actual captured outcomes are recorded
-only in [confirmed-baseline.md](../../../.forge/tui-preflight/confirmed-baseline.md):
+only in confirmed-baseline.md:
 the archived Search selection predicate and post-disconnect Connections marker
 predicate require adaptation to current contracts. That reference supplies the
 reason; this reconciliation does not claim a new PTY run or new e2e proof.

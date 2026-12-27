@@ -59,4 +59,4 @@ in production and must be described alongside the fields.
 
 Product e2e: `notApplicable` — this change edits planning/design artifacts only.
 The existing implementation remains pending; new production tasks and acceptance
-scenarios are in [workspace-find-redesign](../../openspec/changes/workspace-find-redesign/tasks.md).
+scenarios are in [workspace-find-redesign](../../openspec/changes/archive/2026-09-30-workspace-find-redesign/tasks.md).

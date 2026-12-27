@@ -2,7 +2,7 @@
 
 Double-click currently enters folders but does nothing on ordinary files. The user expects it to open an associated application or launch a runnable executable, with the same behavior on Enter.
 
-Based on the [native pane audit](../../../docs/reports/pane-audit-2026-09-09/REPORT.md) and [implementation plan](../../../docs/reports/pane-audit-2026-09-09/PLAN.md). This is planned work, not a claim that the fixes have shipped.
+Based on the native pane audit and implementation plan. This is planned work, not a claim that the fixes have shipped.
 
 ## What Changes
 

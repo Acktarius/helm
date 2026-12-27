@@ -30,7 +30,7 @@ Network exploration is squeezed into the Locations switcher, where servers, shar
 
 Touches core locations/workspace/session, platform discovery observation, API/generated bindings, CLI, desktop locations/panes and exhaustive TUI consumers. No new provider or dependency; SMB remains OS-assisted and SFTP native.
 
-Depends on workspace-shell-redesign and workspace-operations-redesign completing and syncing. It is order 6 in the [delivery plan](../../../../design/workspace-refresh/PLAN.md), followed by [connection setup](../2026-09-14-workspace-network-connections/proposal.md) then [recovery](../../workspace-network-recovery/proposal.md). Read the [network design](../../../../design/workspace-refresh/NETWORKING.md), [22-state walkthrough](../../../../design/workspace-refresh/NETWORK-MOCKUPS.md) and [visual contract](../../../../design/workspace-refresh/VISUAL-CONTRACT.md). Images remain proposed references, with their enumerated corrections; artifact readiness is not implementation completion or exact-image approval.
+Depends on workspace-shell-redesign and workspace-operations-redesign completing and syncing. It is order 6 in the [delivery plan](../../../../design/workspace-refresh/PLAN.md), followed by [connection setup](../2026-09-14-workspace-network-connections/proposal.md) then [recovery](../2026-09-19-workspace-network-recovery/proposal.md). Read the [network design](../../../../design/workspace-refresh/NETWORKING.md), 22-state walkthrough and [visual contract](../../../../design/workspace-refresh/VISUAL-CONTRACT.md). Images remain proposed references, with their enumerated corrections; artifact readiness is not implementation completion or exact-image approval.
 
 ## Non-goals
 

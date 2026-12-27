@@ -35,7 +35,7 @@ A missing network location can redirect a restored tab to Home, while an interru
 
 Touches core restore/locations, SFTP connection handle, operation observation, desktop startup bridge/panes/queue, API, CLI and TUI. Reuses session route encoding from browser and attempts from connections. No new provider, daemon, dependency or blanket transfer-resume feature.
 
-Depends on [workspace-network-connections](../workspace-network-connections/proposal.md) completing and syncing, transitively browser, shell and operations. Order 8 in the [plan](../../../design/workspace-refresh/PLAN.md). Read [network design](../../../design/workspace-refresh/NETWORKING.md), [N13–N14](../../../design/workspace-refresh/NETWORK-MOCKUPS.md) and [operations design](../../../design/workspace-refresh/OPERATIONS.md). This is planned implementation, not evidence that recovery has shipped.
+Depends on [workspace-network-connections](../2026-09-14-workspace-network-connections/proposal.md) completing and syncing, transitively browser, shell and operations. Order 8 in the [plan](../../../../design/workspace-refresh/PLAN.md). Read [network design](../../../../design/workspace-refresh/NETWORKING.md), N13–N14 and [operations design](../../../../design/workspace-refresh/OPERATIONS.md). This is planned implementation, not evidence that recovery has shipped.
 
 ## Decision record
 

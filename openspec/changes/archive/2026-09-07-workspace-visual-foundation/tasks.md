@@ -27,8 +27,8 @@
 ## Implementation checkpoint — 2026-09-06
 
 Started source measurement and real-webview investigation. The partial
-[manifest](../../../design/workspace-refresh/reference-manifest.json) and
-[comparison report](../../../design/workspace-refresh/evidence/workspace-visual-foundation/comparison.md)
+[manifest](../../../../design/workspace-refresh/reference-manifest.json) and
+comparison report
 record immutable hashes, source-region measurements, native baselines and a
 temporary 22/33px row-spacing proof. Task 1.3 is complete: the user has resolved both measured conflicts.
 

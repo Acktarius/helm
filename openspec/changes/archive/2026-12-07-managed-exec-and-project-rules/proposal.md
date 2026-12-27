@@ -1,6 +1,6 @@
 ## Why
 
-Two gaps remain. Killed agents and test runs leave child processes that keep folders locked, and an open session cannot prove its workers have stopped. And projects know best which of their own folders are build output or test evidence, but must never be able to make Helm delete things. Plan: [managed-folders-plan](../../../docs/managed-folders-plan.md), increment 7.
+Two gaps remain. Killed agents and test runs leave child processes that keep folders locked, and an open session cannot prove its workers have stopped. And projects know best which of their own folders are build output or test evidence, but must never be able to make Helm delete things. Plan: [managed-folders-plan](../../../../docs/managed-folders-plan.md), increment 7.
 
 ## What Changes
 

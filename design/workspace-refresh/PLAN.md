@@ -204,9 +204,9 @@ because that earlier artifact phase changed no product behavior.
 
 The user requested a substantial queue redesign after reviewing the running
 shell. [OPERATIONS.md](OPERATIONS.md) defines the follow-on, with
-separate mockups for [one operation](operations-single.png),
+separate mockups for one operation,
 [two operations](operations-two.png), [the active queue](operations-queue.png),
-and [transfer details](operations-details.png).
+and transfer details.
 
 [workspace-operations-redesign](../../openspec/changes/archive/2026-09-09-workspace-operations-redesign/proposal.md)
 is **archived 2026-09-09** (order 5). Archive (task 7.3) and
@@ -228,11 +228,9 @@ proposal-level visual targets, not replacements for those approved references.
 
 [NETWORKING.md](NETWORKING.md) reviews the current code and four supplied network
 screenshots, then proposes a compact Locations switcher, a typed Network pane
-route, one connection editor and local recovery states. Its 22 linked mockups
+route, one connection editor and local recovery states. Its 22 concept states
 cover browsing, setup, authentication/trust, OS handoff, connected/interrupted
-panes, saved records and failure states. [NETWORK-MOCKUPS.md](NETWORK-MOCKUPS.md)
-is the visual walkthrough; [network-prompts.json](network-prompts.json) preserves
-the generation inputs.
+panes, saved records and failure states.
 
 Three implementation changes now track this design. Each includes core/API/CLI,
 desktop behavior, migration where needed, and its own product/visual acceptance:

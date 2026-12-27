@@ -2,7 +2,7 @@
 
 The existing core joins SMB mounts, saved shares and discovery in workspace/network_shares.rs. NetworkPlaces.tsx renders that model inside LocationsOverlay. Existing discovery is cached and advisory; the current file tab always owns a listing session and session.toml is path-based. This slice makes network exploration a first-class route while retaining existing connection forms.
 
-Predecessors: workspace-shell-redesign and workspace-operations-redesign must finish and sync before implementation. See [proposal](proposal.md), [NETWORKING](../../../design/workspace-refresh/NETWORKING.md) and [plan](../../../design/workspace-refresh/PLAN.md).
+Predecessors: workspace-shell-redesign and workspace-operations-redesign must finish and sync before implementation. See [proposal](proposal.md), [NETWORKING](../../../../design/workspace-refresh/NETWORKING.md) and [plan](../../../../design/workspace-refresh/PLAN.md).
 
 ## Goals / Non-Goals
 

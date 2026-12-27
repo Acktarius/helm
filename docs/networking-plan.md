@@ -34,7 +34,7 @@ Linux native loop green, 26 captures at both sizes, no golden accepted)**;
 Waiting band / denied-folder are `nativeLimits`, covered by CLI/core — see
 evidence README).
 ADR-0115 (2026-09-19) supersedes ADR-0091; archived 2026-09-19. The [delivery plan](../design/workspace-refresh/PLAN.md)
-and [22-state walkthrough](../design/workspace-refresh/NETWORK-MOCKUPS.md) track
+tracks
 the new navigation, setup and recovery experience.
 
 **2026-09-19 restore amendment:** workspace-refresh recovery amends the

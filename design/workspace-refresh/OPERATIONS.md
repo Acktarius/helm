@@ -12,10 +12,10 @@ goldens. The four mockups remain proposal-level visual targets. Original
 approved shell/settings/pane images are unchanged.
 
 Implementation is tracked by
-[workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md):
-[technical design](../../openspec/changes/workspace-operations-redesign/design.md),
-[capability deltas](../../openspec/changes/workspace-operations-redesign/specs/queue-ui/spec.md)
-and [tasks](../../openspec/changes/workspace-operations-redesign/tasks.md).
+[workspace-operations-redesign](../../openspec/changes/archive/2026-09-09-workspace-operations-redesign/proposal.md):
+[technical design](../../openspec/changes/archive/2026-09-09-workspace-operations-redesign/design.md),
+[capability deltas](../../openspec/changes/archive/2026-09-09-workspace-operations-redesign/specs/queue-ui/spec.md)
+and [tasks](../../openspec/changes/archive/2026-09-09-workspace-operations-redesign/tasks.md).
 It follows archived
 [workspace-shell-redesign](../../openspec/changes/archive/2026-09-08-workspace-shell-redesign/proposal.md)
 as order 5 in [PLAN.md](PLAN.md). The checklist below remains the design
@@ -43,10 +43,10 @@ band, an active-first drawer, and a dedicated details dialog.
 
 | View | Image | What it demonstrates |
 | --- | --- | --- |
-| One operation | [Single transfer](operations-single.png) | Overall progress, current filename, useful transfer metrics and direct controls |
+| One operation | Single transfer | Overall progress, current filename, useful transfer metrics and direct controls |
 | Two operations | [Two transfers](operations-two.png) | Two separately labelled rows with individual progress and actions |
 | Several operations, expanded | [Active queue](operations-queue.png) | Attention, running, paused and waiting work; history in its own tab |
-| Long operation details | [Transfer details](operations-details.png) | Overall and current-file progress, paths, speed, time and file outcomes |
+| Long operation details | Transfer details | Overall and current-file progress, paths, speed, time and file outcomes |
 
 These are generated concepts with illustrative data, not runtime evidence.
 Written state rules and truthful data take precedence over accidental image
@@ -203,7 +203,7 @@ is the original requirement map.
 | File outcomes | Windowed query with total count and generation, bounded retention and explicit unavailable/expired state; no full job plan over the API |
 | Queue/history | Complete unfinished-job access independent of terminal-history pages; stable submission and completion ordering, attention acknowledgement |
 
-The [OpenSpec design](../../openspec/changes/workspace-operations-redesign/design.md)
+The [OpenSpec design](../../openspec/changes/archive/2026-09-09-workspace-operations-redesign/design.md)
 sets 128-row windows, capped session outcome retention, timing and acknowledgement
 semantics. Select concrete API names alongside typed-contract tests; keep missing
 or expired detail explicit rather than inventing file outcomes.

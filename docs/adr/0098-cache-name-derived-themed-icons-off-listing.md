@@ -73,5 +73,5 @@ watching. The shared settings addition leaves API schema version 1 unchanged.
 ## References
 
 - [ADR-0096](0096-desktop-file-tools-keep-enrichment-off-listing.md)
-- [Change design](../../openspec/changes/themed-file-icons/design.md)
-- [Verification](../../openspec/changes/themed-file-icons/verification.md)
+- [Change design](../../openspec/changes/archive/2026-09-06-themed-file-icons/design.md)
+- [Verification](../../openspec/changes/archive/2026-09-06-themed-file-icons/verification.md)

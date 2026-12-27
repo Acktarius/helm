@@ -28,7 +28,7 @@ None.
 
 FilePanel, pane styles, tabs/breadcrumb/filter/capacity views, file icon rendering, and existing pane/drag/keyboard e2e suites. Core navigation, selection, listing and sort semantics remain unchanged. Depends on workspace-settings-redesign and its visual foundation; consumes completed themed-file-icons without duplicating it.
 
-Implementation order and binding acceptance: [PLAN.md](../../../design/workspace-refresh/PLAN.md) and [VISUAL-CONTRACT.md](../../../design/workspace-refresh/VISUAL-CONTRACT.md).
+Implementation order and binding acceptance: [PLAN.md](../../../../design/workspace-refresh/PLAN.md) and [VISUAL-CONTRACT.md](../../../../design/workspace-refresh/VISUAL-CONTRACT.md).
 
 ## Decision record
 

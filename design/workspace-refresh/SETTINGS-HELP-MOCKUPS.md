@@ -5,12 +5,12 @@ September 8, 2026. **19 proposed generated mockups, not application screenshots.
 Read [SETTINGS-HELP.md](SETTINGS-HELP.md) for behavior, keyboard interaction,
 state transitions and implementation checks. [PLAN.md](PLAN.md) tracks the
 follow-on. Original approved shell/settings images remain unchanged.
-[Exact prompts and sources](settings-help-prompts.json) are preserved, and every
-PNG embeds its prompt. These images illustrate composition, not measured CSS
+[Exact prompts and sources](settings-help-prompts.json) are preserved.
+These images illustrate composition, not measured CSS
 geometry, verified bindings or a tested implementation.
 
 Implementation ownership: [Settings menu tasks](../../openspec/changes/archive/2026-09-08-workspace-settings-menu-redesign/tasks.md)
-cover S01–S07; [Keyboard Help tasks](../../openspec/changes/workspace-keyboard-help-redesign/tasks.md)
+cover S01–S07; [Keyboard Help tasks](../../openspec/changes/archive/2026-09-08-workspace-keyboard-help-redesign/tasks.md)
 cover K01–K12. Menu follows shell, Help follows menu; implementation is pending.
 
 Seven Settings popover states and twelve Help/handoff screens follow. Each image

@@ -13,7 +13,7 @@ extension calls for a readable menu with explicit choices and honest save states
 - Add theme read/loading, saving, failure and retry states, including late failures
   after dismissal; keep focus distinct from saved selection.
 - Cover Daylight/Night and narrow layouts with S01–S07 from the
-  [mockup walkthrough](../../../design/workspace-refresh/SETTINGS-HELP-MOCKUPS.md).
+  [mockup walkthrough](../../../../design/workspace-refresh/SETTINGS-HELP-MOCKUPS.md).
 
 ## Capabilities
 

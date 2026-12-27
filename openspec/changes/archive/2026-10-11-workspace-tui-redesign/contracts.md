@@ -2,7 +2,7 @@
 
 Verified October 8, 2026 for task `1.2-contract-map` against API 0.2.0 at
 HEAD `12958a372c209e3f57bb9aa2f25cb787dd02003e`. This maps the
-[T01–T08 design](../../../design/workspace-refresh/TUI.md) and Favorites to
+[T01–T08 design](../../../../design/workspace-refresh/TUI.md) and Favorites to
 actual source contracts, following [predecessor reconciliation](reconciliation.md).
 It records implementation needs; it does not claim the new presentation is wired.
 

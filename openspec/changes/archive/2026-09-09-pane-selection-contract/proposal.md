@@ -2,7 +2,7 @@
 
 The native audit found that 10,000 selected files were reported as only the mounted window, checkbox clicks did not toggle marks, and right-click Copy could affect a different set than the clicked file. Shift-navigation also failed to select ranges and ordinary rows exposed an editing cursor.
 
-Based on the [native pane audit](../../../docs/reports/pane-audit-2026-09-09/REPORT.md) and [implementation plan](../../../docs/reports/pane-audit-2026-09-09/PLAN.md). This is planned work, not a claim that the fixes have shipped.
+Based on the native pane audit and implementation plan. This is planned work, not a claim that the fixes have shipped.
 
 ## What Changes
 

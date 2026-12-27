@@ -226,3 +226,7 @@ node scripts/third-party-notices.mjs
 The script fails when a library has no licence text, or a licence that is not
 on its GPLv3-compatible list. The release workflow runs it with `--check` and
 stops when the file is out of date.
+
+The `openspec-*` agent skills in this repository come from OpenSpec (MIT). Their
+licence text is in [`scripts/licences/openspec.txt`](../scripts/licences/openspec.txt).
+They are not part of any Helm download.

@@ -14,7 +14,7 @@ path from learning a shortcut to customizing that exact command.
 - Add one-owner Help → Settings/Keymap → Help navigation that preserves filters,
   targets a stable command ID and reloads bindings after customization.
 - Implement K01–K12, including Night, narrow layout and the contextual Keymap
-  destination in the [walkthrough](../../../design/workspace-refresh/SETTINGS-HELP-MOCKUPS.md).
+  destination in the [walkthrough](../../../../design/workspace-refresh/SETTINGS-HELP-MOCKUPS.md).
 
 ## Capabilities
 

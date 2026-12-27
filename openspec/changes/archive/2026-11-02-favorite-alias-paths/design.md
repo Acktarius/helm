@@ -27,7 +27,7 @@ See proposal.md for the motivation. This section separates what exists today fro
 
 The September context above is historical. The prerequisite reconciliation and
 implementation-ready contract freeze are in
-[`evidence/favorite-alias-paths/README.md`](../../../design/workspace-refresh/evidence/favorite-alias-paths/README.md#contract-freeze--task-12-2026-11-01).
+`evidence/favorite-alias-paths/README.md`.
 Use that freeze for the exact additive fields and production seams; the decisions
 below retain the original rationale with these current-source corrections:
 

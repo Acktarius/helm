@@ -16,11 +16,10 @@ theme choices; Help prioritizes action names, live shortcuts, categories and
 search, with an exact-command handoff to Keymap. These are proposed design
 artifacts, not runtime changes or newly approved pixel targets. Implementation
 is tracked by [Settings menu](../../openspec/changes/archive/2026-09-08-workspace-settings-menu-redesign/proposal.md)
-then [Keyboard Help](../../openspec/changes/workspace-keyboard-help-redesign/proposal.md)
+then [Keyboard Help](../../openspec/changes/archive/2026-09-08-workspace-keyboard-help-redesign/proposal.md)
 after shell completion; both artifact sets are complete.
 
-September 8 networking extension: [Network locations redesign](NETWORKING.md)
-and [22-screen visual walkthrough](NETWORK-MOCKUPS.md). The proposal replaces
+September 8 networking extension: [Network locations redesign](NETWORKING.md) with 22 screen states. The proposal replaces
 the overloaded network popover with a compact switcher and pane-based browsing,
 unifies setup/editing, and defines explicit connection, trust and recovery states.
 It retains SFTP and OS-assisted SMB. Implementation is tracked by
@@ -32,10 +31,10 @@ after operations. Artifacts are complete: browser and connections are archived
 images retain their proposed status awaiting visual review.
 
 September 8 extension: [Operations redesign](OPERATIONS.md), with mockups for
-[one](operations-single.png), [two](operations-two.png),
-[several operations](operations-queue.png), and [transfer details](operations-details.png).
+one, [two](operations-two.png),
+[several operations](operations-queue.png), and transfer details.
 This requested follow-on addresses the supplied live screenshots and is tracked
-by [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md)
+by [workspace-operations-redesign](../../openspec/changes/archive/2026-09-09-workspace-operations-redesign/proposal.md)
 after the shell. Its artifacts are complete; implementation is pending. It does
 not alter the approval status of the original three images.
 

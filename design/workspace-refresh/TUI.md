@@ -2,8 +2,8 @@
 
 Proposed September 8, 2026 at the user's request. Delivery order **9**, after
 `workspace-favorites-navigation` (8b), transitively after Find (8a) and network recovery; [PLAN.md](PLAN.md) owns sequencing. The
-[OpenSpec change](../../openspec/changes/workspace-tui-redesign/proposal.md)
-and [tasks](../../openspec/changes/workspace-tui-redesign/tasks.md) track implementation.
+[OpenSpec change](../../openspec/changes/archive/2026-10-11-workspace-tui-redesign/proposal.md)
+and [tasks](../../openspec/changes/archive/2026-10-11-workspace-tui-redesign/tasks.md) track implementation.
 Mode: **Operate** — keyboard-first file work in a local terminal or over SSH.
 
 ## Direction

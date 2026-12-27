@@ -2,7 +2,7 @@
 
 Blank-space clicks currently provide no folder actions, dropping onto a child directory actually targets the pane root, and resizing can hide the current row. These gaps make otherwise working pane navigation unpredictable.
 
-Based on the [native pane audit](../../../docs/reports/pane-audit-2026-09-09/REPORT.md) and [implementation plan](../../../docs/reports/pane-audit-2026-09-09/PLAN.md). This is planned work, not a claim that the fixes have shipped.
+Based on the native pane audit and implementation plan. This is planned work, not a claim that the fixes have shipped.
 
 ## What Changes
 

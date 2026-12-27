@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-12-14
 - **Area**: `helm-platform`, `helm-api`, `helm-core`, `helm-cli`, `helm-desktop`, `helm-tui`
-- **Related**: `openspec/changes/archive/2026-12-14-user-commands-and-command-bar/`, [ADR-0125](0125-parameterized-keymap-bindings.md), [ADR-0161](0161-command-dock-bounded-history-and-single-runner.md), [ADR-0199](0199-external-vcs-quick-actions-via-shared-process-runner.md)
+- **Related**: `openspec/changes/archive/2026-12-14-user-commands-and-command-bar/`, [ADR-0125](0125-key-bindings-carry-validated-favorite-arguments.md), [ADR-0161](0161-own-command-runs-in-the-workspace.md), [ADR-0199](0199-external-vcs-quick-actions-via-shared-process-runner.md)
 
 ## Context
 

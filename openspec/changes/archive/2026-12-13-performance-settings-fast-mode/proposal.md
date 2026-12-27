@@ -38,4 +38,4 @@ Users who prioritize raw speed on bulk copies and unpacks want a clear, reviewab
 
 ## Decision record
 
-- [ADR-0197](../../../docs/adr/0197-performance-settings-and-opt-in-fast-write-mode.md) — Performance settings section and opt-in fast write mode.
+- [ADR-0197](../../../../docs/adr/0197-performance-settings-and-opt-in-fast-write-mode.md) — Performance settings section and opt-in fast write mode.

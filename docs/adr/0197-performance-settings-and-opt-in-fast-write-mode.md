@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-12-13
 - **Area**: Performance / Settings / Operations / VFS
-- **Related**: ADR-0014, ADR-0176, ADR-0186, ADR-0187, ADR-0195, ADR-0196, [performance-settings-fast-mode](../../openspec/changes/performance-settings-fast-mode/proposal.md)
+- **Related**: ADR-0014, ADR-0176, ADR-0186, ADR-0187, ADR-0195, ADR-0196, [performance-settings-fast-mode](../../openspec/changes/archive/2026-12-13-performance-settings-fast-mode/proposal.md)
 
 ## Context
 
@@ -62,7 +62,7 @@ Introduce a dedicated **`[performance]` settings section** across `helm-core`, `
 
 ## References
 
-- [ADR-0014](0014-atomic-writes-and-no-partial-targets.md)
+- [ADR-0014](0014-staging-is-hidden-behind-the-provider-surface.md)
 - [ADR-0176](0176-verify-transfers-before-publishing.md)
 - [ADR-0186](0186-undo-is-a-bounded-lifo-stack-with-provable-redo.md)
 - [ADR-0187](0187-unpack-and-archive-test-are-engine-jobs-with-strict-containment.md)

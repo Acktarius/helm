@@ -184,7 +184,7 @@ production controls. Runtime geometry and contrast still require measurement.
 ## Delivery and verification plan
 
 1. Implement the planned [Settings menu change](../../openspec/changes/archive/2026-09-08-workspace-settings-menu-redesign/proposal.md)
-   after shell completion, then the [Keyboard Help change](../../openspec/changes/workspace-keyboard-help-redesign/proposal.md).
+   after shell completion, then the [Keyboard Help change](../../openspec/changes/archive/2026-09-08-workspace-keyboard-help-redesign/proposal.md).
    Their proposals, designs, deltas and tasks are complete; runtime work is pending.
    Keep existing shell/settings work completed and honor each dependency.
 2. Test the category mapping, complete command coverage, bindings/unassigned

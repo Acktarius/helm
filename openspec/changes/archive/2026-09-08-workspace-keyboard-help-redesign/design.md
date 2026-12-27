@@ -4,7 +4,7 @@ HelpOverlay currently loads a fresh full registry, projects category groups and
 searches title/ID/category/bindings. Its dense rows expose technical metadata by
 default. The shell already owns Help suppression and pane focus restoration;
 Keymap already supports filtering, capture, persistence and conflict reporting.
-[SETTINGS-HELP.md](../../../design/workspace-refresh/SETTINGS-HELP.md) and K01–K12
+[SETTINGS-HELP.md](../../../../design/workspace-refresh/SETTINGS-HELP.md) and K01–K12
 supply the proposed behavior and composition. Follow the menu change to avoid
 simultaneous edits to shared overlay routing.
 

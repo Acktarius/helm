@@ -1,6 +1,6 @@
 ## Why
 
-V2-d ([V2-PLAN §4](../../../docs/V2-PLAN.md)) opens with a timeboxed visual-identity
+V2-d ([V2-PLAN §4](../../../../docs/V2-PLAN.md)) opens with a timeboxed visual-identity
 exploration: full-identity candidates, user pick, then implementation on both
 frontends. The last exploration (`design/signature-theme/`) compared palettes only;
 V2-d requires each candidate to also carry an icon language, density modes, and a

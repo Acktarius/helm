@@ -1,6 +1,6 @@
 ## Why
 
-The 2026-11-17 UX audit ([report](../../../docs/reports/ux-audit-2026-11-17.md), findings T1, T2, T4) copied 135,311 files into the folder shown in a pane. About once a second:
+The 2026-11-17 UX audit (report, findings T1, T2, T4) copied 135,311 files into the folder shown in a pane. About once a second:
 
 - every mark the user had made in that pane disappeared (Insert, Space, Shift+arrows, Ctrl+click);
 - after paging down, the cursor jumped back to `..` and the list scrolled to the top;

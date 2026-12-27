@@ -64,7 +64,7 @@ Match the reference's rectangular panes, gently rounded compact controls, corner
   connection editor, saved-list details and pane-local recovery. Show one short
   status per context and fixed row actions; reserve capacity for file-pane
   footers. Keep discovered services, saved shortcuts and concrete mounts distinct
-  in core. [22 mockups](NETWORK-MOCKUPS.md) are proposed references, not runtime
+  in core. Its 22 screen states are proposed references, not runtime
   evidence or approval to replace the existing provider split. Implementation
   follows operations in three changes: [browser](../../openspec/changes/archive/2026-09-13-workspace-network-browser/proposal.md),
   [connections](../../openspec/changes/archive/2026-09-14-workspace-network-connections/proposal.md)
@@ -86,5 +86,5 @@ pending, and [PLAN.md](PLAN.md) owns sequencing and status.
 - Do verify text and state contrast, every theme/density combination, high DPI, and the smallest supported desktop window before shipping UI.
 - Do keep file rows still; any chrome or dialog transitions follow existing motion tokens and reduced-motion preferences.
 - Don't treat generated counts, labels, platform icons, geometry, or progress as production evidence. The images prove neither accessibility nor performance.
-- Treat the original three images as the approved desktop workspace targets. Unpictured surfaces inherit shared styling while retaining their behavior; the four original OpenSpec changes define that delivery. [workspace-operations-redesign](../../openspec/changes/workspace-operations-redesign/proposal.md) is implemented (finishing docs/evidence; not archived); the new mockups retain proposal status as visual targets, not replacements for the approved references.
+- Treat the original three images as the approved desktop workspace targets. Unpictured surfaces inherit shared styling while retaining their behavior; the four original OpenSpec changes define that delivery. [workspace-operations-redesign](../../openspec/changes/archive/2026-09-09-workspace-operations-redesign/proposal.md) is implemented (finishing docs/evidence; not archived); the new mockups retain proposal status as visual targets, not replacements for the approved references.
 - The independent review accepted Daylight and Appearance at proposal scope only. Night was outside that review; inactive states, capacity cleanup, complete theme choices, and preview wording remain explicit implementation requirements.

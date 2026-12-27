@@ -2,7 +2,7 @@
 
 `ActivityRow` distinguishes one job from aggregate progress; `JobPanel` renders the supplied jobs in order with controls below metadata. `JobInfo` exposes state and four counters but no general route, current-file byte progress or timing. `JobUpdated` is an invalidation signal. The engine already owns plans, item execution, failures, journal recovery and progress thresholds.
 
-This change implements [OPERATIONS.md](../../../design/workspace-refresh/OPERATIONS.md). It follows the shell change and preserves its command gateway, Undo, theme tokens and focus routing. The new images are proposed concepts; original approved shell/settings images remain unchanged. No frontend may infer operation paths from the current panes.
+This change implements [OPERATIONS.md](../../../../design/workspace-refresh/OPERATIONS.md). It follows the shell change and preserves its command gateway, Undo, theme tokens and focus routing. The new images are proposed concepts; original approved shell/settings images remain unchanged. No frontend may infer operation paths from the current panes.
 
 ## Goals / Non-Goals
 
