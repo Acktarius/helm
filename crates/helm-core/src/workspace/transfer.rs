@@ -1282,6 +1282,11 @@ pub(super) fn parse_destination(text: &str) -> std::result::Result<(VPath, bool)
         return Err(Refusal::InvalidPath);
     }
     let trailing = text.ends_with('/') || (cfg!(windows) && text.ends_with('\\'));
+    if let Some(unc) = text.strip_prefix(r"\\").filter(|_| cfg!(windows)) {
+        return parse_network_destination(unc)
+            .map(|path| (path, trailing))
+            .ok_or(Refusal::InvalidPath);
+    }
     let (base, value) = if cfg!(windows) && text.as_bytes().get(1) == Some(&b':') {
         if !text.as_bytes()[0].is_ascii_alphabetic()
             || !text.get(2..).is_some_and(|s| s.starts_with(['/', '\\']))
@@ -1300,6 +1305,26 @@ pub(super) fn parse_destination(text: &str) -> std::result::Result<(VPath, bool)
     super::folder_navigation::normalize_folder_components(base, value)
         .map(|path| (path, trailing))
         .map_err(|_| Refusal::InvalidPath)
+}
+
+/// `host\share\folder`, as a share opened in Helm is shown, to its mounted path.
+fn parse_network_destination(unc: &str) -> Option<VPath> {
+    let mut parts = unc.splitn(3, ['\\', '/']);
+    let (host, share) = (parts.next()?, parts.next()?);
+    // `\\?\` and `\\.\` name local devices, not computers.
+    if matches!(host, "?" | ".") {
+        return None;
+    }
+    let root = crate::Location::smb_unc(host, share)?.root;
+    let base: Vec<_> = root
+        .to_str()?
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .map(VfsName::from)
+        .collect();
+    let rest = parts.next().unwrap_or_default().to_owned();
+    let path = super::folder_navigation::normalize_folder_components(base.clone(), rest).ok()?;
+    path.segments().starts_with(&base).then_some(path)
 }
 
 fn parent(path: &VPath) -> Option<VPath> {

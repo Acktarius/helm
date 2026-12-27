@@ -977,6 +977,88 @@ fn transfer_validation_native_geometry_is_provider_owned() {
     );
 }
 
+/// Windows shows a share Helm opened itself as `\\host\share`. Copy and Move
+/// start with that text, so it must be read back as the same folder.
+#[cfg(windows)]
+#[test]
+fn a_network_folder_is_accepted_as_it_is_shown() {
+    let temp = tempfile::tempdir().expect("fixture");
+    let (local, share) = (temp.path().join("local"), temp.path().join("share"));
+    std::fs::create_dir(&local).expect("local");
+    std::fs::create_dir_all(share.join("Movies")).expect("share");
+    std::fs::write(local.join("a.txt"), PAYLOAD).expect("payload");
+    let mut mounts = MountTable::new();
+    mounts.mount(
+        VPath::root(),
+        Arc::new(helm_vfs::LocalProvider::new(local.clone())),
+    );
+    let mut ws = Workspace::new(mounts, path("/"), path("/")).expect("workspace");
+    ws.register_remote(
+        helm_core::Location::smb_unc("nas.example", "Media").expect("location"),
+        Arc::new(helm_vfs::LocalProvider::new(share.clone())),
+    )
+    .expect("open share");
+    let session_done = |ws: &Workspace| {
+        let tab = ws.column(PaneSide::Left).active();
+        tab.file().expect("file").session().is_complete()
+    };
+    while !session_done(&ws) {
+        std::thread::yield_now();
+    }
+    ws.select_all().expect("choose source");
+    let engine = Arc::new(helm_ops::Engine::new(
+        ws.vfs_provider(),
+        ws.job_event_sink(),
+    ));
+    ws.attach_engine(engine.clone());
+
+    let d =
+        query(&mut ws, json!({"PrepareTransfer":{"operation":"Move"}}))["TransferDraft"].clone();
+    for (shown, resolved) in [
+        (r"\\nas.example\Media", "/remote/smb/nas.example/Media"),
+        (r"\\NAS.example\Media\", "/remote/smb/nas.example/Media"),
+        (
+            r"\\nas.example\Media\Movies\new.txt",
+            "/remote/smb/nas.example/Media/Movies/new.txt",
+        ),
+    ] {
+        let checked = validate(&mut ws, &d["capture"], shown);
+        assert_eq!(checked["refusal"], Value::Null, "{shown}");
+        assert_eq!(checked["resolved_destination"], resolved, "{shown}");
+    }
+    for refused in [
+        r"\\nas.example",
+        r"\\nas.example\",
+        r"\\nas.example\Media\..\Other",
+        r"\\?\C:\out",
+        r"\\.\C:\out",
+    ] {
+        assert_eq!(
+            validate(&mut ws, &d["capture"], refused)["refusal"],
+            "InvalidPath",
+            "{refused}"
+        );
+    }
+
+    let token = d["capture"].as_u64().expect("capture");
+    let prepared = ws
+        .prepare_transfer_confirmation(token, r"\\nas.example\Media\Movies".into(), None)
+        .expect("confirmation");
+    let confirmed = ws
+        .finish_transfer_confirmation(
+            prepared.perform(),
+            helm_api::TransferInterpretation::Directory,
+        )
+        .expect("accepted");
+    let job = confirmed.job.expect("one job");
+    assert_eq!(engine.wait(job), Some(helm_api::JobState::Completed));
+    assert_eq!(
+        std::fs::read(share.join(r"Movies\a.txt")).expect("moved"),
+        PAYLOAD
+    );
+    assert!(!local.join("a.txt").exists(), "a move leaves no source");
+}
+
 #[test]
 fn transfer_validation_raw_source_names_do_not_turn_into_lossy_decoys() {
     #[cfg(windows)]
