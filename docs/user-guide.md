@@ -10,8 +10,8 @@ To run a command from a file pane, try the [Windows command line walkthrough](#t
 **From an installer** (when you have a release build): install the AppImage/deb,
 MSI, or macOS app from a GitHub Release, then launch Helm. Installers are
 **unsigned**, so Windows and macOS warn before the first launch; see
-[packaging.md](packaging.md) for what to expect. Not every release has a file
-for every system.
+[packaging.md](packaging.md) for what to expect. In 0.9.0 the Windows version is
+ready to use; the Linux and macOS versions are previews.
 
 **From source** (developers):
 

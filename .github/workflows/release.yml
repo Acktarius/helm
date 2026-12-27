@@ -165,6 +165,8 @@ jobs:
             Helm is licensed under [GPLv3 only](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/LICENSE).
             [Download the source for this release](${{ github.server_url }}/${{ github.repository }}/archive/refs/tags/${{ github.ref_name }}.zip).
 
+            Windows is ready to use. **Linux and macOS (Apple chips) are previews.**
+
             **Unsigned until signing secrets are configured** — see packaging
             docs / SECRETS notes. Gatekeeper and SmartScreen warnings are
             expected for unsigned installers.
