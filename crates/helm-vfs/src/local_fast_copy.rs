@@ -1405,7 +1405,7 @@ fn macos_fast_copy_direct(
         });
     }
     if let Some(dir_err) = directory_occupant(dest_os, dest_vpath) {
-        return dir_err;
+        return Err(dir_err);
     }
 
     let mut src = File::open(source_os).map_err(|err| map_io(err, source_os, "open source"))?;
