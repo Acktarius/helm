@@ -31,8 +31,8 @@ after operations. Artifacts are complete: browser and connections are archived
 images retain their proposed status awaiting visual review.
 
 September 8 extension: [Operations redesign](OPERATIONS.md), with mockups for
-one, [two](operations-two.png),
-[several operations](operations-queue.png), and transfer details.
+one, two,
+several operations, and transfer details.
 This requested follow-on addresses the supplied live screenshots and is tracked
 by [workspace-operations-redesign](../../openspec/changes/archive/2026-09-09-workspace-operations-redesign/proposal.md)
 after the shell. Its artifacts are complete; implementation is pending. It does

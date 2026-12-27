@@ -27,19 +27,10 @@ Repository copies make the proposal self-contained. No external photograph, scre
 
 ## Operations extension — September 8, 2026
 
-Four additional mockups, of which two are kept here, were generated with the built-in `image_gen.imagegen`
-tool, using `daylight-workspace.png` and `appearance-settings.png` as reference
-inputs. The user's four runtime screenshots informed the problem statement;
-they were not image-generation inputs. No original approved image was edited.
-
-| Repository image |
-| --- |
-| operations-two.png |
-| operations-queue.png |
-
-[operations-prompts.json](operations-prompts.json) preserves the exact prompts
-and input references. These are proposed visual references, not approved targets,
-application screenshots, production assets or verification evidence.
+Four concept images (one operation, two operations, the queue and transfer
+details) were generated with the built-in `image_gen.imagegen` tool. The images
+and their prompts are not part of the public repository. Code comments and task
+lists still name them; [OPERATIONS.md](OPERATIONS.md) describes each state in words.
 
 The operation surfaces illustrate structure and hierarchy. Implementation must
 correct generated artifacts: maintain fixed action columns even when Pause is

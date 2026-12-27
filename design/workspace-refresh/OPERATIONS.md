@@ -44,8 +44,8 @@ band, an active-first drawer, and a dedicated details dialog.
 | View | Image | What it demonstrates |
 | --- | --- | --- |
 | One operation | Single transfer | Overall progress, current filename, useful transfer metrics and direct controls |
-| Two operations | [Two transfers](operations-two.png) | Two separately labelled rows with individual progress and actions |
-| Several operations, expanded | [Active queue](operations-queue.png) | Attention, running, paused and waiting work; history in its own tab |
+| Two operations | Two transfers | Two separately labelled rows with individual progress and actions |
+| Several operations, expanded | Active queue | Attention, running, paused and waiting work; history in its own tab |
 | Long operation details | Transfer details | Overall and current-file progress, paths, speed, time and file outcomes |
 
 These are generated concepts with illustrative data, not runtime evidence.

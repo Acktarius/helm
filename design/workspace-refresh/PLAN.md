@@ -205,7 +205,7 @@ because that earlier artifact phase changed no product behavior.
 The user requested a substantial queue redesign after reviewing the running
 shell. [OPERATIONS.md](OPERATIONS.md) defines the follow-on, with
 separate mockups for one operation,
-[two operations](operations-two.png), [the active queue](operations-queue.png),
+two operations, the active queue,
 and transfer details.
 
 [workspace-operations-redesign](../../openspec/changes/archive/2026-09-09-workspace-operations-redesign/proposal.md)
