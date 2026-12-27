@@ -91,5 +91,5 @@ network-classified discovery remain outside this version's contract.
 - [Archived design and alternatives](../../openspec/changes/archive/2026-11-08-project-places/design.md)
 - [Project places specification](../../openspec/specs/project-places/spec.md)
 - [Strict provider contract](../../openspec/specs/local-provider/spec.md)
-- [Execution evidence and platform limits](../../design/workspace-refresh/evidence/project-places/README.md)
-- [Measurements and unchanged timing goals](../../design/workspace-refresh/evidence/project-places/measurements/README.md)
+- Execution evidence and platform limits
+- Measurements and unchanged timing goals

@@ -32,7 +32,7 @@ Linux native loop green, 26 captures at both sizes, no golden accepted)**;
 **workspace-network-recovery is implemented with native evidence recorded
 2026-09-19** (Linux WebKitGTK, 4 passed, 18 captures, no golden accepted; N13 /
 Waiting band / denied-folder are `nativeLimits`, covered by CLI/core — see
-[evidence README](../design/workspace-refresh/evidence/workspace-network-recovery/README.md)).
+evidence README).
 ADR-0115 (2026-09-19) supersedes ADR-0091; archived 2026-09-19. The [delivery plan](../design/workspace-refresh/PLAN.md)
 and [22-state walkthrough](../design/workspace-refresh/NETWORK-MOCKUPS.md) track
 the new navigation, setup and recovery experience.

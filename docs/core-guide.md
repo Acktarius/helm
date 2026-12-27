@@ -519,7 +519,7 @@ CLI answers are `helm-cli queue resolve-named` and `queue resolve-failure`;
 their flags and live stdin examples are in
 [running-helm.md](running-helm.md#the-operation-queue).
 
-The [copy/move acceptance report](../design/workspace-refresh/evidence/copy-move-dialog/native-loop-report.md)
+The copy/move acceptance report
 records the 2026-10-16 gate: nine CLI tests and Windows WebView2 native acceptance
 with 610 checks and 61 captures. Positive native Retry used the generic copy
 path with a real source-read sharing failure; it does not prove default native
@@ -873,7 +873,7 @@ a second UI timer) and discloses affected jobs; ordinary job Cancel stays
 job-scoped. SFTP may resume a byte-exact copy through the existing retry; SMB
 remount is explicit and never claims offset resume. Native N13 / Waiting-band /
 denied-folder states are CLI/core-proven, not Playwright-proven — see
-[recovery evidence](../design/workspace-refresh/evidence/workspace-network-recovery/README.md).
+recovery evidence.
 
 ### Writing regression guards that don't flake
 

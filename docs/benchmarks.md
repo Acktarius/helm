@@ -154,7 +154,7 @@ minimum-time reference gate passed. Updated median copy time was 200.434s versus
 194.643s robocopy and 189.516s before; consistent median acceleration is not
 established. The improvement target remains about 1,350 files/s.
 
-Evidence and reproducible drivers: [phase 3 report](reports/ux-audit-2026-11-18-phase3/README.md).
+Evidence and reproducible drivers: phase 3 report.
 Unit regressions count plan writes, staging fences, worker identities and exact
 recovered work; they do not compare elapsed time.
 

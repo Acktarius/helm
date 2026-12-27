@@ -69,4 +69,4 @@ provider is introduced. Existing workspace-session persistence is unchanged.
 - [Archived design](../../openspec/changes/archive/2026-09-30-workspace-find-redesign/design.md)
 - [Find contract](../../openspec/specs/find-files/spec.md)
 - [Shared API contract](../../openspec/specs/frontend-api/spec.md)
-- [Review and product-loop receipts](../../design/workspace-refresh/evidence/workspace-find-redesign/review/README.md)
+- Review and product-loop receipts

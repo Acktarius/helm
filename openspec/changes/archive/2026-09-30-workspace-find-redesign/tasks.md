@@ -39,7 +39,7 @@
 
 Task 5.5 completed September 30: four review findings were fixed and committed
 as `07c5c46` with failed-first regressions and passing scoped checks; see the
-[review evidence](../../../../design/workspace-refresh/evidence/workspace-find-redesign/review/README.md).
+review evidence.
 The user accepted the captured appearance and documented departures/limits.
 All three capability deltas were synced and verified before archive. ADR-0117
 records the distinct dismissal/overlay lifetimes; ADR-0118 records core-owned

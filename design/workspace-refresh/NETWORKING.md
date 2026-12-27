@@ -364,8 +364,8 @@ and pass their headless equivalents. **Linux native capture and Playwright ran
 green (11 passed, 0 failed, captured 2026-09-13T14:15:52.425Z).** Accepted goldens
 are N01, N17, N19, and N22 only; N02–N05 and the scoped variants stay diagnostic.
 Windows/macOS runtime is not claimed; this slice is archived (ADR-0112). See
-the change's [evidence README](evidence/workspace-network-browser/README.md) and
-[comparison.md](evidence/workspace-network-browser/comparison.md) for the
+the change's evidence README and
+comparison.md for the
 authoritative acceptance status.
 N06–N16, N18 and N20–N21 belong to the connections (7) and recovery (8) slices,
 not this one.
@@ -391,7 +391,7 @@ waiting, separate connection/open/save/keychain outcomes). CLI coverage is
 `apps/helm-desktop/frontend/e2e/workspace-network-connections.spec.ts`.
 **Implementation is complete and archived 2026-09-14** (ADR-0113, ADR-0114).
 Native capture is recorded under
-[evidence/workspace-network-connections](evidence/workspace-network-connections/).
+evidence/workspace-network-connections.
 Windows/macOS runtime is not claimed. No golden is accepted.
 
 ### Implementation status (workspace-network-recovery, 2026-09-19)
@@ -400,8 +400,8 @@ N13–N14 plus startup, deliberate-disconnect, denied-folder and job-state
 variants are this slice's mockup ownership (see [PLAN.md](PLAN.md)). Groups 1–5
 implemented the product; 6.1–6.3 ran the product loop. Native Playwright
 **4 passed** on 2026-09-19 (18 captures). **No golden accepted.** Evidence:
-[evidence/workspace-network-recovery](evidence/workspace-network-recovery/README.md)
-and [comparison.md](evidence/workspace-network-recovery/comparison.md).
+evidence/workspace-network-recovery
+and comparison.md.
 
 N14 `unreachable_host`, legacy `unresolved_endpoint`, deliberate SMB disconnect,
 and the startup count summary / per-record Sign in were driven on Linux

@@ -5,7 +5,7 @@ not archived. The desktop band, Active/History drawer and transfer-details
 dialog are in the product. Archive (task 7.3) remains open.
 
 Live captures, geometry/contrast notes and environment records are under
-[evidence/workspace-operations-redesign](evidence/workspace-operations-redesign/).
+evidence/workspace-operations-redesign.
 `comparison.md` in that directory was rewritten from the 10.1 recapture;
 remaining mockup differences are accepted written-spec corrections, not pixel
 goldens. The four mockups remain proposal-level visual targets. Original
@@ -246,7 +246,7 @@ Shared observation contracts, the adaptive band, Active/History drawer and
 details dialog have landed. Keep the archived shell's completed tasks intact;
 its former aggregate-only multiple-job rule is replaced. Remaining OpenSpec
 work is archive (7.3). The 10.1 comparison rewrite is in
-[evidence/workspace-operations-redesign](evidence/workspace-operations-redesign/).
+evidence/workspace-operations-redesign.
 
 The checklist below is the original design acceptance map, not the live task
 tracker.

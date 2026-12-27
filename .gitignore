@@ -87,3 +87,16 @@ __pycache__/
 
 # Owned native acceptance fixtures and build receipts stay local.
 /.tmp/
+
+# Raw test evidence stays local: it can show private files and folders, and
+# deleting it later does not remove it from the history.
+/design/workspace-refresh/evidence/
+/design/history-tab/evidence/
+/docs/reports/*/
+!/docs/reports/speed-data/
+!/docs/reports/windows-bulk-enumeration-2026-12-03/
+/openspec/**/evidence/
+/openspec/**/screenshots/
+/.reviews/
+/.test-optimize/
+/.impeccable/

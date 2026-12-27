@@ -54,4 +54,4 @@ Eligibility is decided from cached data, with no I/O on navigation. Writes are d
 
 - Archive: [openspec/changes/archive/2026-11-04-folder-suggestions/](../../openspec/changes/archive/2026-11-04-folder-suggestions/) (`design.md` Decisions 1–11, 13 and the amendments)
 - Specs: `openspec/specs/folder-suggestions/spec.md`, `folder-navigation`, `frontend-api`, `settings-store`, `platform-drives`
-- Evidence: [design/workspace-refresh/evidence/folder-suggestions/README.md](../../design/workspace-refresh/evidence/folder-suggestions/README.md) (privacy review, performance, limits)
+- Evidence: design/workspace-refresh/evidence/folder-suggestions/README.md (privacy review, performance, limits)

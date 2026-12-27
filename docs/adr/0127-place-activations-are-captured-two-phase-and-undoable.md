@@ -76,4 +76,4 @@ favorite command family; availability is exposed through `Query::PlaceAvailabili
 - [Folder navigation contract](../../openspec/specs/folder-navigation/spec.md)
 - [Workspace session contract](../../openspec/specs/workspace-session/spec.md)
 - [Command registry contract](../../openspec/specs/command-registry/spec.md)
-- [Evidence](../../design/workspace-refresh/evidence/favorite-places/README.md)
+- Evidence

@@ -76,4 +76,4 @@ appearance acceptance remain separate from headless correctness.
 - [Transfer request contract](../../openspec/specs/transfer-request/spec.md)
 - [File interchange contract](../../openspec/specs/file-interchange/spec.md)
 - [Folder navigation contract](../../openspec/specs/folder-navigation/spec.md)
-- [Native, headless and terminal evidence](../../design/workspace-refresh/evidence/favorites-as-destinations/README.md)
+- Native, headless and terminal evidence

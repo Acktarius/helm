@@ -46,10 +46,10 @@ Implemented and independently reviewed in groups through verification. The actua
 four-step CLI/Windows desktop/native PTY product loop passed on 2026-11-08;
 desktop acceptance passed 323 assertions across four configurations with 14 captures.
 The earlier planning-only e2e note above describes proposal creation, not this
-implementation's acceptance. See the [execution index](../../../../design/workspace-refresh/evidence/project-places/README.md)
+implementation's acceptance. See the execution index
 for exact commands, baseline failures retained at the user's instruction, missed
-debug/VM timing goals and missing Linux/macOS execution. The [independent final
-review](../../../../design/workspace-refresh/evidence/project-places/execution-receipts/20261108-final/final-review/final-review.md)
+debug/VM timing goals and missing Linux/macOS execution. The independent final
+review
 is READY at corrected-source checkpoint `5e15a4d9`, confirms the native-root
 identity correction and finds no new blockers. It retains the documented baseline,
 formatting, timing and platform limits.

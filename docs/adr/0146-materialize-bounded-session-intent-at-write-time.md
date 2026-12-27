@@ -49,4 +49,4 @@ Basename persistence and saved-directory confinement remain required.
 ## References
 
 - [Archived change](../../openspec/changes/archive/2026-11-19-cursor-keyboard-and-selection-flow/proposal.md)
-- [Native and headless evidence](../reports/ux-audit-2026-11-18-phase4/README.md)
+- Native and headless evidence

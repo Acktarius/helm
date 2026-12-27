@@ -17,7 +17,7 @@ The approved composition, surface hierarchy, palette, typography character, file
 The September 8 [operations extension](OPERATIONS.md) and its four mockups
 are the visual targets for the operations band, queue drawer and transfer
 dialog. Implementation has landed; live captures are under
-[evidence/workspace-operations-redesign](evidence/workspace-operations-redesign/).
+evidence/workspace-operations-redesign.
 The diagnostic `comparison.md` there is stale — task 10.1 rewrites it. Do not
 overwrite the three original approved images or relax acceptance for unrelated
 shell, pane or Settings regions. Compare single, two, many and detail states
@@ -75,7 +75,7 @@ The approved [F2 change](../../openspec/changes/archive/2026-10-30-favorites-qui
 adds interactions to the existing Favorites entrance. This section records the
 required states and current source design; it does not accept a capture or
 replace the immutable inputs above. Current native runtime and capture evidence
-is linked below. Technical suites and the [formal four-step loop](evidence/favorites-quick-access/execution-receipts/final-native-20261028T233404Z/e2e-results.json) are verified. Independent whole-session technical review is complete with no findings; the user accepted the 54-image gallery (5.7) on 2026-10-30, completing the change (29/29 tasks). Existing F1 evidence
+is linked below. Technical suites and the formal four-step loop are verified. Independent whole-session technical review is complete with no findings; the user accepted the 54-image gallery (5.7) on 2026-10-30, completing the change (29/29 tasks). Existing F1 evidence
 retains its own scope; F2 proposals and TestBackend cell captures are not
 canonical goldens.
 
@@ -96,35 +96,35 @@ More… opens All with an empty query for the same captured pane. Empty and
 unavailable states remain distinct. Background updates do not move rows under
 the pointer; disappeared favorites retain a typed inline refusal.
 
-The [54-capture Windows proposal](evidence/favorites-quick-access/windows-ui/2026-10-28T21-06-00-312Z/gallery.html)
+The 54-capture Windows proposal
 shows both themes, separate hover/focus/expanded halves, saved/narrow entrances,
 grouped and Recent sections, and empty/large/unavailable states. Its four matched
 rest comparisons retain exact geometry and zero changed toolbar/Favorites
 pixels. The 52rem/24rem stages and DPR2 are WebView2 renderer emulation; native
 minimum width is 900px and host scale was not changed. The separate
-[final 55-capture technical gallery](evidence/favorites-quick-access/windows-ui/2026-10-28T23-28-36-247Z/gallery.html)
+final 55-capture technical gallery
 records 18 passing checks, including real Windows Ctrl+F/Alt+Shift+H destination
 navigation, Help mapping, and toolbar-body Enter/Space opening the captured-pane
 picker with unchanged workspace/store and no workspace-command leakage.
 The original proposal remains the unanswered human review target. Final settled
 captures follow the independently approved readiness barriers. Preserved
 transient picker overflow and cache-publication races are documented in the
-[evidence](evidence/favorites-quick-access/README.md#final-formal-product-loop-and-current-binary-measurement);
+evidence;
 these captures do not claim every intermediate frame fit.
 
-The current [Linux native receipt](evidence/favorites-quick-access/linux-native/20261028T232959Z/runtime.json)
+The current Linux native receipt
 records 20 passing F1/F2/toolbar tests. Bound favorite commands consume their
 actual folder-open receipt before success; late completion respects newer
 overlay focus, typed repair opens the existing manager at the exact ID, and a
 missing ID does not open a picker. Saved entrance click/Enter/Space opens the
 ordinary same-pane picker with normal selection and unchanged store bytes.
-[Native coverage](evidence/favorites-quick-access/native-coverage.md) distinguishes
+Native coverage distinguishes
 each platform and the unit-level held-intent checks. Native TUI evidence retains
 its separate scope; terminal cell captures remain proposals. Current terminal
 startup does not deliver Meta; Linux window-manager interception varies and
 macOS runtime is unavailable.
 See [F2 status](PLAN.md#favorites-quick-access-f2) and the scoped
-[host shortcut audit](evidence/favorites-quick-access/host-shortcut-audit.md).
+host shortcut audit.
 
 
 ## User type-size correction — September 8, 2026

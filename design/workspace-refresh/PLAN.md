@@ -46,7 +46,7 @@ Finder, Dolphin and GNOME Files, alongside the current Helm implementation.
 
 The [interactive preview](favorites-preview.html) demonstrates search, pane/tab
 targets, save/edit/remove/undo, quick keys and simulated recovery in Daylight and
-Night. [Evidence](evidence/workspace-favorites-preview/README.md) records browser
+Night. Evidence records browser
 interaction checks, viewport captures and explicit simulation limits. These are
 design artifacts, not native product acceptance or approved visual references.
 
@@ -58,7 +58,7 @@ owns the store migration, shared query/navigation service and desktop experience
 with [design](../../openspec/changes/archive/2026-10-07-workspace-favorites-navigation/design.md), six
 capability deltas and [implementation tasks](../../openspec/changes/archive/2026-10-07-workspace-favorites-navigation/tasks.md).
 Implementation and native evidence are tracked in the change's tasks and
-[evidence](evidence/workspace-favorites-navigation/). Delegated production visual
+evidence. Delegated production visual
 acceptance, independent review and archive finished October 7: eleven CLI tests,
 78 local and ten remote native checks; full non-soak Rust workspace/frontend
 checks passed. Platform, timing variance and retained EPERM fixtures remain
@@ -93,38 +93,38 @@ schema change. See the [interaction contract](VISUAL-CONTRACT.md#favorites-quick
 
 **Status: complete, 29/29 tasks. Technical suites, formal four-step e2e and
 independent technical review (no findings) verified; user visual acceptance
-given 2026-10-30.** The [Linux desktop receipt](evidence/favorites-quick-access/linux-native/20261028T232959Z/runtime.json)
+given 2026-10-30.** The Linux desktop receipt
 records the successful default 20-test F1/F2/toolbar run. The
-[Windows proposal receipt](evidence/favorites-quick-access/windows-ui/2026-10-28T21-06-00-312Z/results.json)
+Windows proposal receipt
 records 54 captures and 13 passing checks; the separate
-[final technical receipt](evidence/favorites-quick-access/windows-ui/2026-10-28T23-28-36-247Z/results.json)
+final technical receipt
 records 55 captures and 18 passing checks, including actual distinct bound
 favorite destinations, unchanged other pane/store and Help mapping. Toolbar
 body Enter/Space opens the captured-pane picker without workspace-command leakage
 or cursor, selection, navigation or store changes.
-[Native coverage](evidence/favorites-quick-access/native-coverage.md) distinguishes
+Native coverage distinguishes
 the assignment/confirmation/repair lifecycle, platform input and unit-level
 held-intent evidence.
 
-The successful [Linux native TUI receipt](evidence/favorites-quick-access/tui-native/runs/20261028T233346Z/result.json)
+The successful Linux native TUI receipt
 proves digit navigation, resize/Enter, shared-file Alt+Shift+H navigation and
 CLI parity with nonempty logical recents. The new TUI menu/chord path has bounded
 pending ownership; the pre-existing full picker's up-to-10-second synchronous
 settle remains separate debt, not a whole-TUI nonblocking claim. Meta is
 undeliverable at current terminal startup; no enhanced input protocol was added.
 Linux desktop/window-manager interception varies and macOS runtime is absent;
-the [host audit](evidence/favorites-quick-access/host-shortcut-audit.md) has its own
+the host audit has its own
 narrow preview scope.
 
-The original [54-image Windows gallery](evidence/favorites-quick-access/windows-ui/2026-10-28T21-06-00-312Z/gallery.html)
+The original 54-image Windows gallery
 remains the unanswered human visual-review target. The final 55-image technical gallery does
 not replace that question. Both retain four matched Daylight/Night rest
 comparisons with unchanged geometry and zero changed toolbar/Favorites pixels.
 The 52rem/24rem narrow stages and DPR2 use renderer emulation; native Windows
 minimum width is 900px and host scale was not changed. No F2 canonical goldens
 exist; 80/120-cell TestBackend captures remain reviewed proposals. The
-[formal four-step loop](evidence/favorites-quick-access/execution-receipts/final-native-20261028T233404Z/e2e-results.json)
-is GREEN. The [current-binary 1,000-favorite observation](evidence/favorites-quick-access/measurements/2026-10-28T23-34-12-212Z/results.json)
+formal four-step loop
+is GREEN. The current-binary 1,000-favorite observation
 records p95 open 67.3ms and view update 39.4ms against proposed targets, not gates.
 Technical suites and corrected frontend checks are verified. Independent
 whole-session technical review is complete with no findings or implementation
@@ -160,7 +160,7 @@ search, archive-member/document extraction and other specialized engines remain
 deferred as recorded in the research; the preview does not promise those features.
 
 The preview demonstrates F01–F15 with Daylight/Night, narrow layouts and enlarged
-UI [evidence](evidence/workspace-find-redesign/capability-preview/README.md).
+UI evidence.
 Browser checks cover tab/state retention, off-page validation, depth placement
 and behavior, criteria, saved searches and result actions. These are synthetic
 design checks, not native product acceptance.
@@ -168,8 +168,8 @@ design checks, not native product acceptance.
 **Status, September 30, 2026:** 8a is complete, synced and archived. Core, API,
 `helm-cli`, desktop and TUI checks pass; four independently verified review defects
 are fixed. The user accepted the captured appearance and documented departures/limits.
-[Native Windows evidence](evidence/workspace-find-redesign/native-acceptance/README.md)
-and [review receipts](evidence/workspace-find-redesign/review/README.md) record the runs;
+Native Windows evidence
+and review receipts record the runs;
 the Playwright find specs run on Linux only and macOS is not covered. ADR-0117 and
 ADR-0118 record the lifecycle and shared-search decisions. Favorites (8b) can proceed.
 Shipped on the way: desktop Escape, Close, **×** and a
@@ -196,7 +196,7 @@ final contracts from orders 5–8b, including folder navigation; it does not reo
 
 Implementation and acceptance completed, and the change was archived on
 October 11, 2026 (ADR-0121). The preview remains synthetic design data;
-[the executed terminal acceptance record](evidence/workspace-tui-redesign/e2e-record-8.3.json)
+the executed terminal acceptance record
 documents runtime coverage and its limits. Planning e2e was `notApplicable`
 because that earlier artifact phase changed no product behavior.
 
@@ -219,7 +219,7 @@ Both the queue and detailed inspection shipped. The completed shell tasks
 remain completed; this follow-on replaced its aggregate-only multiple-job rule.
 
 Live captures sit under
-[evidence/workspace-operations-redesign](evidence/workspace-operations-redesign/).
+evidence/workspace-operations-redesign.
 `comparison.md` records the final recapture and accepted corrections. Original
 approved shell/settings/pane images remain intact. The four mockups stay
 proposal-level visual targets, not replacements for those approved references.
@@ -258,11 +258,11 @@ claimed. Connections (order 7) is implementation complete in core/API/CLI/deskto
 TUI with its CLI product loop and desktop native spec landed; its Linux native
 capture ran green on 2026-09-14 (3 passed, 0 failed; 26 captures at 1280×800 and
 1024×768 in Daylight/Night plus Dark/System for the editor) and is recorded under
-[evidence/workspace-network-connections](evidence/workspace-network-connections/README.md).
+evidence/workspace-network-connections.
 No golden is accepted: the mockups remain proposed references, and the eight
 states the native bridge cannot drive are recorded with their headless coverage.
 Recovery (order 8) is implemented with native evidence recorded 2026-09-19 under
-[evidence/workspace-network-recovery](evidence/workspace-network-recovery/README.md)
+evidence/workspace-network-recovery
 (Linux WebKitGTK, 4 passed, 18 captures, **no golden accepted**; N13 / Waiting
 band / denied-folder are native limits covered by CLI/core). ADR-0115 accepted; archived 2026-09-19.
 The 22 images remain
@@ -367,7 +367,7 @@ dependencies.
   search/unassigned filters, per-row details, loading/failure/empty recovery and
   the one shell-owned Help → Keymap → Help context. Live captures and measured
   geometry/contrast are in
-  [evidence/workspace-keyboard-help-redesign](evidence/workspace-keyboard-help-redesign/README.md);
+  evidence/workspace-keyboard-help-redesign;
   K06–K08 and the missing-Keymap-target state are recorded there as runtime
   limits covered by unit tests, not as passes.
 

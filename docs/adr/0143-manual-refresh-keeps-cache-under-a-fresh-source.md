@@ -76,6 +76,6 @@ provider enumeration-order guarantee is added.
 ## References
 
 - [Archived change](../../openspec/changes/archive/2026-11-18-stable-folder-refresh/)
-- [Verification and native build](../reports/folder-refresh-2026-11-18/README.md)
+- Verification and native build
 - [Listing contracts](../../openspec/specs/listing-engine/spec.md)
 - [Workspace contracts](../../openspec/specs/workspace-session/spec.md)

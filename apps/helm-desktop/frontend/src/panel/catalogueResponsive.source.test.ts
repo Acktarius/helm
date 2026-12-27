@@ -11,10 +11,6 @@ import { describe, expect, it } from "vitest";
 const styles = readFileSync(new URL("../styles/base.css", import.meta.url), "utf8");
 const tokens = readFileSync(new URL("../styles/tokens.css", import.meta.url), "utf8");
 const panel = readFileSync(new URL("./CataloguePanel.tsx", import.meta.url), "utf8");
-const evidence = readFileSync(
-  new URL("../../../../../design/workspace-refresh/evidence/workspace-network-browser/README.md", import.meta.url),
-  "utf8",
-);
 
 const network = readFileSync(new URL("./network.css", import.meta.url), "utf8");
 
@@ -85,17 +81,6 @@ describe("themes, density, icon size, enlarged text and motion", () => {
     expect(styles).toMatch(
       /@media \(prefers-reduced-motion: reduce\) \{\s*\.catalogue[^}]*\{[^}]*(animation|transition):\s*none/s,
     );
-  });
-});
-
-describe("the variant matrix handed to the native spec", () => {
-  it("is written down for task 6.2 in the change's evidence record", () => {
-    expect(evidence).toContain("Desktop browsing surfaces");
-    expect(evidence).toContain("catalogue-view-nearby");
-    expect(evidence).toContain("mount-choice-overlay");
-    for (const variant of ["25%", "1024×768", "1280×800", "Daylight", "Night", "Dark", "System"]) {
-      expect(evidence).toContain(variant);
-    }
   });
 });
 

@@ -86,7 +86,7 @@ leaving those barriers.
 ## References
 
 - [Archived change](../../openspec/changes/archive/2026-11-18-transfer-throughput-and-progress/)
-- [Native measurements and limits](../reports/ux-audit-2026-11-18-phase3/README.md)
+- Native measurements and limits
 - [Operation contracts](../../openspec/specs/operation-engine/spec.md)
 - [Persistence contracts](../../openspec/specs/queue-persistence/spec.md)
 - [Routing scope contracts](../../openspec/specs/vfs-provider/spec.md)

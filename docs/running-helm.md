@@ -1041,7 +1041,7 @@ The desktop host advisory is conditional and deliberately narrow: Windows
 Meta+L, Meta+D, Alt+Tab and Ctrl+Alt+Delete; macOS Meta+Space and Meta+Tab. Linux
 has no universal rows because desktop/window-manager settings vary. Standalone
 CLI preview supplies no host and emits no host warning. The
-[host audit](../design/workspace-refresh/evidence/favorites-quick-access/host-shortcut-audit.md)
+host audit
 records the actual table, sources and runtime limits; it is not proof that a
 terminal or OS will deliver a chord. Current TUI startup leaves Meta reporting
 off, so Help marks Meta favorite chords undeliverable. It does not equate Alt
@@ -1060,7 +1060,7 @@ recovery before downgrading.
 The terminal quick menu and workspace favorite chords use the same keymap and
 saved targets as desktop and CLI. Native Linux PTY coverage proves digit,
 resize/Enter and Alt+Shift+H navigation with the shared persisted keymap and
-nonempty-recents CLI parity; see the [TUI receipt](../design/workspace-refresh/evidence/favorites-quick-access/tui-native/runs/20261028T203755Z/result.json).
+nonempty-recents CLI parity; see the TUI receipt.
 Terminal repair feedback is typed and actionable; edit the saved target on
 desktop. The legacy full picker can still wait synchronously for up to 10
 seconds; the new menu/chord proof does not establish whole-TUI nonblocking behavior.
@@ -1614,7 +1614,7 @@ Suggestions are opt-in: the measurement gate failed, so their compiled default
 is `false`. The selected half-life is **H = 7 days**; there is no default-on
 follow-up. They also require `navigation.record_recent_folders = true`. See the
 [privacy guide](user-guide.md#suggested-folders) and
-[gate evidence](../design/workspace-refresh/evidence/folder-suggestions/README.md).
+gate evidence.
 
 Grammar (square brackets mean optional arguments):
 
@@ -1800,7 +1800,7 @@ group, quick key, pair and Dynamic target. It does not resolve Dynamic targets
 or flatten pairs. Existing exports refuse without `--overwrite`; store files
 and their backups refuse even with it. Actual stdout, exits, durable bytes and
 same-session Undo/conflict examples are recorded in the
-[executable documentation evidence](../design/workspace-refresh/evidence/favorites-import-export/doc-examples/README.md).
+executable documentation evidence.
 
 For a persistent `helm-cli workspace`, use `--hotlist-store PATH`, plus isolated
 session/settings/connections/suggestions/searches stores and queue as usual.
@@ -2268,7 +2268,7 @@ does not substitute a different set. To abandon instead, issue
 `query-api {"ReleaseTransfer":{"capture":1}}` with the actual capture; no job
 is created. See the [user guide](user-guide.md#favorites--folders-desktop) for
 the desktop Favorites drop menu and explicit folder-save offer, and the
-[native evidence](../design/workspace-refresh/evidence/favorites-as-destinations/README.md)
+native evidence
 for platform verification limits.
 
 Destination text accepts absolute logical paths and, on Windows, drive-rooted
@@ -2315,7 +2315,7 @@ jobs; ordinary job Cancel stays job-scoped. A missing credential is an
 invitation (Sign in), not an error. Native N13 / live Waiting band /
 denied-folder pane are not claimed as Playwright-proven; CLI coverage is
 `apps/helm-cli/tests/workspace_network_recovery.rs` and the evidence README
-[`nativeLimits`](../design/workspace-refresh/evidence/workspace-network-recovery/README.md).
+`nativeLimits`.
 
 The network catalogue and route-navigation surface uses the same `query <name>` /
 `command <JSON Command>` grammar — no new stdin verb:
@@ -4374,7 +4374,7 @@ Offer and Undo tokens belong to this process and must be echoed unchanged; they
 are not reusable shell arguments for a new workspace. A fresh workspace can
 independently query the persisted target and cached observation after a write.
 
-The [executed Windows/Linux CLI transcripts](../design/workspace-refresh/evidence/favorite-durable-identity/cli-product-loops/README.md)
+The executed Windows/Linux CLI transcripts
 prove candidate listing contents, captured new-tab/other-pane modes, persisted
 target, Undo and fresh-process state. Their tokens and temporary paths are
 redacted, so they are evidence rather than scripts to paste. Negative outcomes

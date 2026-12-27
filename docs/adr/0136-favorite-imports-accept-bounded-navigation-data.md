@@ -62,4 +62,4 @@ observations rather than parsing foreign configuration themselves.
 - [Archived design](../../openspec/changes/archive/2026-11-16-favorites-import-export/design.md)
 - [Interchange contract](../../openspec/specs/favorites-interchange/spec.md)
 - [Atomic import contract](../../openspec/specs/hotlist-store/spec.md)
-- [Verification and limits](../../design/workspace-refresh/evidence/favorites-import-export/README.md)
+- Verification and limits

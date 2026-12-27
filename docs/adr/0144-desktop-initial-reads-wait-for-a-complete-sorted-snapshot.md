@@ -60,5 +60,5 @@ cache. Retrying an unfinished first read remains an initial read.
 ## References
 
 - Archive: `openspec/changes/archive/2026-11-18-stable-initial-folder-load/`
-- Evidence: [initial folder loading](../reports/initial-folder-load-2026-11-18/README.md)
+- Evidence: initial folder loading
 - Contracts: `openspec/specs/file-panel/`, `frontend-api/`, `listing-engine/`

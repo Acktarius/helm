@@ -391,4 +391,4 @@ independent review (ADR-0119, ADR-0120). Terminal presentation remains order 9.
 The existing TUI stub now consumes bounded records truthfully; it does not claim
 the redesigned picker/manager. [Storage](../../docs/favorites-store.md),
 [CLI grammar](../../docs/running-helm.md) and
-[8b evidence](evidence/workspace-favorites-navigation/) are the handoff references.
+8b evidence are the handoff references.

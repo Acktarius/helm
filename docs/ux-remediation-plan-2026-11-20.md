@@ -14,8 +14,8 @@ file-management workflows.
   keyboard flow, visual layout, and disk outcome; key root causes were verified in source.
 - **Status:** proposed remediation plan (not yet committed scope). Complements and
   consolidates still-open items from the
-  [2026-11-17 desktop UX audit](reports/ux-audit-2026-11-17.md) (Phase 6 polish) and the
-  [2026-11-19 favorites & networking review](reports/favorites-network-ux-2026-11-19.md)
+  2026-11-17 desktop UX audit (Phase 6 polish) and the
+  2026-11-19 favorites & networking review
   (remaining FV/NW items) with new end-to-end findings across the whole product.
 - **Severity:** **P0** broken core feature, lost keyboard control, or silent failure ·
   **P1** daily keyboard/UX friction or major competitor gap · **P2** visual polish,

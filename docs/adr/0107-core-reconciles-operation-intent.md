@@ -74,4 +74,4 @@ acceptance; macOS retains consumed content where atomic clearing is absent.
 - [Selection model](../../openspec/specs/selection-model/spec.md)
 - [File interchange](../../openspec/specs/file-interchange/spec.md)
 - [Provider metadata](../../openspec/specs/vfs-provider/spec.md)
-- [Native audit evidence](../reports/pane-audit-2026-09-09/verification/operation-reconciliation/REPORT.md)
+- Native audit evidence

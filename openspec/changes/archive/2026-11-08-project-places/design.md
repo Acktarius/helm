@@ -13,7 +13,7 @@ Source baseline: `559eb3e7e7afcdba198454f46ac7b9463a7a1807`, native Windows chec
 - `[navigation]` is already shipped (`settings.rs`, `NavigationSettingsSnapshot`); it includes recent-folder and suggestion controls. Desktop state/write paths are `overlays/general.ts` and `suggestionSettings.ts`, rather than a new settings section.
 - Desktop consumers are `overlays/HotlistOverlay.tsx`, `overlays/hotlist.ts` and `overlays/FavoritesQuickMenu.tsx`; the quick menu is already shipped and needs its own Project section in this change. TUI presentation/input is in `apps/helm-tui/src/favorites.rs` and its shared app dispatch, with existing picker/manager tests. CLI workspace parsing and execution live in `apps/helm-cli/src/lib.rs`, called by the executable entry point in `main.rs`. Preserve the existing pair, alias, suggestion and dynamic-target paths in all consumers.
 
-Harness source inventory and machine prerequisites at reconciliation time: [harness-inventory.md](../../../../design/workspace-refresh/evidence/project-places/harness-inventory.md). No production behavior changed in this reconciliation.
+Harness source inventory and machine prerequisites at reconciliation time: harness-inventory.md. No production behavior changed in this reconciliation.
 
 Relevant facts in the code:
 

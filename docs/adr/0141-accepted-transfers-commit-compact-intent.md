@@ -87,7 +87,7 @@ and audit phases 3-6 remain separate work.
 ## References
 
 - [Archived change, design and verification](../../openspec/changes/archive/2026-11-17-instant-transfer-handoff/proposal.md)
-- [Native and headless evidence](../../openspec/changes/archive/2026-11-17-instant-transfer-handoff/e2e.json)
+- Native and headless evidence
 - [Workspace session](../../openspec/specs/workspace-session/spec.md)
 - [Queue persistence](../../openspec/specs/queue-persistence/spec.md)
 - [Transfer requests](../../openspec/specs/transfer-request/spec.md)

@@ -37,4 +37,4 @@ Source identity identifies the listing session. Batches can change the rows with
 ## References
 
 - [File panel contract](../../openspec/specs/file-panel/spec.md) and [frontend API contract](../../openspec/specs/frontend-api/spec.md)
-- [Native observations and timings](../reports/ux-audit-2026-11-19-phase5/README.md)
+- Native observations and timings

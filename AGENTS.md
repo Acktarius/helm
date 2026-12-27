@@ -369,6 +369,10 @@ the diff. Match the conventions already visible in `git log`.
 
 Never commit secrets, credentials, or local env overlays.
 
+Never commit raw test evidence: screenshots, logs, recordings or result files. Record
+the outcome in words. Test on made-up folders, and keep real file names, user names,
+computer names and email addresses out of code, tests, documents and commit messages.
+
 **Pushing and opening PRs still require an explicit request,** except for the Forge
 finish below. Do **not** run `git push`, `gh pr create`, or equivalent unless the user
 asks in the current message (e.g. "push this", "open a PR"). Branch hygiene and the rest

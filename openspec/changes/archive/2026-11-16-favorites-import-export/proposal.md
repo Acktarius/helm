@@ -42,7 +42,7 @@ Users who move to Helm already keep folder lists in other file managers, most of
 - **Apps:** `helm-cli` gets the `hotlist import|export` subcommands and workspace directive tests. `helm-desktop` gets gateway calls, the manager wizard and generated TypeScript. The wizard has no native file dialog: it uses a path field with 8b completion and the active pane's selected file, so no plugin dependency is added. `helm-tui` gets exhaustive matches for the new API variants and help text that points to `helm-cli`.
 - **Docs and config:** `docs/tc-migration.md`, `docs/user-guide.md`, `docs/running-helm.md`, a new `crates/helm-core/favorites-export.toml.example`, fixtures under `crates/helm-core/tests/fixtures/favorites-interchange/`, command catalog/Keyboard Help text, API and catalog snapshots, and FAVORITES.md roadmap status at archive.
 - **Dependencies:** 8b and order 9, complete and synced. The following are used when present and not required: F3 `favorite-places` (TC `pathN` / DC `Target` become pairs) and F6 `favorite-dynamic-targets` (`%NAME%` paths become dynamic targets). `folder-suggestions` (F5) data is excluded by rule. There is no ordering dependency on it.
-- Implementation product e2e: executed CLI and native Windows wizard loops passed. [Evidence and platform limits](../../../../design/workspace-refresh/evidence/favorites-import-export/README.md) retain actual outcomes, advisory timing misses and earlier verification failures.
+- Implementation product e2e: executed CLI and native Windows wizard loops passed. Evidence and platform limits retain actual outcomes, advisory timing misses and earlier verification failures.
 
 ## Non-goals
 

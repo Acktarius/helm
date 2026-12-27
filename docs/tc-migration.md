@@ -210,7 +210,7 @@ the lower keymap layer; **Unbind** masks it. See
 Meta favorite chords are undeliverable with current TUI startup; Alt is not
 Meta, and no enhanced input protocol is enabled. macOS runtime has not been
 tested; Linux interception depends on the desktop/window manager. See the
-[native coverage and limits](../design/workspace-refresh/evidence/favorites-quick-access/native-coverage.md).
+native coverage and limits.
 
 ## Bring your directory hotlist
 

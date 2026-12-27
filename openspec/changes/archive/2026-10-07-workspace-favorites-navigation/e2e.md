@@ -21,7 +21,7 @@ by eleven `hotlist_persistence` tests. They assert persistent IDs/order/revision
   prove the corresponding cached/off-lock seams.
 
 Receipts, executable hashes, timings, captures, review corrections, prior issues
-and platform limits are in the [implementation evidence](../../../../design/workspace-refresh/evidence/workspace-favorites-navigation/README.md).
+and platform limits are in the implementation evidence.
 Screen-reader speech, OS per-monitor DPI transitions, Linux/macOS native UI,
 live SMB and soak runs are not claimed. Emulated device scale/enlarged text are
 documented separately from those limits.

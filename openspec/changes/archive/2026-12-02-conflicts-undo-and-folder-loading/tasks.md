@@ -23,7 +23,7 @@
 CLI and native Windows desktop loops passed on the final release builds. File
 contents, zero unavailable-Undo submissions, retained folders and coherent
 source/path observations are recorded in
-[the report](../../../../docs/reports/ux-audit-2026-11-19-phase5/README.md) and its
+the report and its
 structured e2e receipt. Native Undo setup uses the real shared Rename API; a
 pre-existing inline-editor readiness case is recorded separately, not claimed
 fixed. The first open after a verified full Windows guest restart measured

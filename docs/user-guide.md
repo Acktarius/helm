@@ -304,8 +304,7 @@ against the same favorites path (`--store` there, `HELM_HOTLIST_FILE` in TUI),
 then **Ctrl+R** in **Manage Favorites**. Native acceptance for this change covers
 Windows 10 build 19045 desktop and TUI. Foreign Linux DC/GTK writer fixtures
 verify input bytes, not Linux Helm execution. Linux/macOS Helm, Windows 11 and
-release performance are not verified by that evidence. See [desktop](../design/workspace-refresh/evidence/favorites-import-export/native-acceptance/INDEX.md)
-and [TUI evidence](../design/workspace-refresh/evidence/favorites-import-export/tui-native/README.md).
+release performance are not verified by that evidence.
 
 #### Dynamic favorites
 
@@ -507,8 +506,6 @@ and German AltGr entry in picker/transfer/Find fields. The packaged Linux PTY
 loop covers terminal alias navigation, literal names and errors; Find and
 transfer have App/core tests with a terminal test backend. This does not establish
 macOS runtime, every physical terminal chord, or terminal layout/IME support.
-See [desktop coverage](../design/workspace-refresh/evidence/favorite-alias-paths/native-coverage.md)
-and [terminal coverage](../design/workspace-refresh/evidence/favorite-alias-paths/tui-native/).
 
 Favorites survive restart and may share a label: two folders named `src` are
 separate shortcuts. Saving the same target again says **Already saved**.
@@ -542,9 +539,7 @@ their missing/unavailable state. See [CLI binding and recovery instructions](run
 The terminal quick menu uses the same core rows and slot assignments, with its
 own menu presentation and saved-folder header marker. Meta chords cannot be
 delivered with the current terminal startup configuration; Alt is not Meta.
-No enhanced terminal input protocol is enabled. See the
-[Windows/Linux desktop coverage](../design/workspace-refresh/evidence/favorites-quick-access/native-coverage.md)
-and [Linux terminal receipt](../design/workspace-refresh/evidence/favorites-quick-access/tui-native/runs/20261028T203755Z/result.json).
+No enhanced terminal input protocol is enabled.
 macOS has no runtime verification. Linux host interception depends on the
 desktop/window manager.
 
@@ -585,10 +580,8 @@ Dropping exactly one folder on the Favorites control offers **Save folder as
 favorite?** instead. Review the offer and choose **Save** explicitly; Cancel
 leaves the store unchanged. An existing target is revealed rather than duplicated, and
 **Saved**, **Edit** and **Undo** appear after persistence. A remote folder uses
-the ordinary Save connection flow when needed. See the
-[native evidence](../design/workspace-refresh/evidence/favorites-as-destinations/README.md)
-for builds and platform verification limits. Windows physical drag is verified
-in that record; macOS remains unverified.
+the ordinary Save connection flow when needed.
+Windows physical drag is verified; macOS remains unverified.
 
 The window's own titlebar, minimise, maximise and close remain the ones your
 operating system draws. Helm does not paint its own.
@@ -676,8 +669,7 @@ eligible visits for measurement. **It contains folder paths: never commit or
 share it.** It stops at 200,000 lines or 64 MiB. Unset the variable to stop
 tracing and delete the trace yourself when finished; turning suggestions off
 deletes the suggestions store, not this separate trace. See the
-[CLI reference](running-helm.md#durable-folder-suggestions) and
-[measurement evidence](../design/workspace-refresh/evidence/folder-suggestions/README.md).
+[CLI reference](running-helm.md#durable-folder-suggestions).
 
 ### Favorite health and moved folders
 
@@ -754,9 +746,8 @@ export, import and sharing. It contains local-day outcomes and private machine
 identity keys, not a visit log or file contents. No raw identity keys appear in
 picker/API observations. A missing sidecar starts empty; corruption is preserved
 with a diagnostic, and a newer unsupported version is left untouched. Favorites
-and navigation remain usable. See the [state format and recovery contract](favorite-state.md),
-[CLI loop](running-helm.md#favorite-relocation-cli-loop) and
-[executed platform evidence](../design/workspace-refresh/evidence/favorite-durable-identity/cli-product-loops/README.md).
+and navigation remain usable. See the [state format and recovery contract](favorite-state.md)
+and [CLI loop](running-helm.md#favorite-relocation-cli-loop).
 
 ### Favorite places: pairs, group tabs and view presets
 
@@ -3267,8 +3258,7 @@ in its folder note.
   Local invalid paths and a corrupt store still use the safe local root. Missing
   credentials offer **Sign in**, not a `nickname=` log line. Native N13 retry-banner,
   live Waiting band, and denied-folder pane are covered by CLI/core tests, not claimed
-  as Playwright-proven — see the evidence README
-  [`nativeLimits`](../design/workspace-refresh/evidence/workspace-network-recovery/README.md).
+  as Playwright-proven.
   Linux WebKitGTK native proof only; Windows and macOS runtime are not claimed.
 - Cloud object storage is out of scope.
 - Synchronization runs from a reviewed comparison. Recurring plans and automatic

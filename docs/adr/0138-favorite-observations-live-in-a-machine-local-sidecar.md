@@ -66,4 +66,4 @@ Per-platform resolution policy is recorded in [ADR-0139](0139-favorite-identity-
 - Archive: [F7 archive](../../openspec/changes/archive/2026-11-15-favorite-durable-identity/proposal.md)
 - Main capabilities: [hotlist-store](../../openspec/specs/hotlist-store/spec.md) and [settings-store](../../openspec/specs/settings-store/spec.md).
 - Format and privacy: [favorite state](../favorite-state.md).
-- Executed coverage and limitations: [coverage and limits](../../design/workspace-refresh/evidence/favorite-durable-identity/coverage.md).
+- Executed coverage and limitations: coverage and limits.

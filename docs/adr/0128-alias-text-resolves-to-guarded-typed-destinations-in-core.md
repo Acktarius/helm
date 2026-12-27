@@ -97,4 +97,4 @@ updated consumers and deliberate schema snapshots.
 - [Archived design, deltas and completed tasks](../../openspec/changes/archive/2026-11-02-favorite-alias-paths/)
 - [Folder navigation contract](../../openspec/specs/folder-navigation/spec.md)
 - [CLI contract](../../openspec/specs/helm-cli-ls/spec.md)
-- [Acceptance records and platform limits](../../design/workspace-refresh/evidence/favorite-alias-paths/README.md)
+- Acceptance records and platform limits

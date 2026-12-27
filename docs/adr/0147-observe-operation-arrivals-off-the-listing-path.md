@@ -49,4 +49,4 @@ closed. Ordinary listing/copy/bulk move does no identity open per file.
 ## References
 
 - [Archived change](../../openspec/changes/archive/2026-11-19-cursor-keyboard-and-selection-flow/proposal.md)
-- [Native and headless evidence](../reports/ux-audit-2026-11-18-phase4/README.md)
+- Native and headless evidence

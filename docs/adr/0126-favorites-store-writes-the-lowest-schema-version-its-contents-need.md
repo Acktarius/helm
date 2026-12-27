@@ -60,4 +60,4 @@ No session-store change; presets and Undo-open receipts are never persisted.
 
 - [Hotlist store contract](../../openspec/specs/hotlist-store/spec.md)
 - [Store documentation](../favorites-store.md)
-- [Evidence](../../design/workspace-refresh/evidence/favorite-places/README.md)
+- Evidence

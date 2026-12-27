@@ -62,4 +62,4 @@ So the default stays **false**, and suggestions ship opt-in. A real-use trace ca
 
 - Archive: [openspec/changes/archive/2026-11-04-folder-suggestions/](../../openspec/changes/archive/2026-11-04-folder-suggestions/) (`design.md` Decision 12, "Gate result and amendments")
 - Spec: `openspec/specs/folder-suggestions/spec.md` ("The default depends on a recorded measurement gate")
-- Evidence: [design/workspace-refresh/evidence/folder-suggestions/README.md](../../design/workspace-refresh/evidence/folder-suggestions/README.md) (gate tables, scripted reports)
+- Evidence: design/workspace-refresh/evidence/folder-suggestions/README.md (gate tables, scripted reports)

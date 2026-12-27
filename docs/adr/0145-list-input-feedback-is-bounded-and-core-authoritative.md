@@ -47,4 +47,4 @@ default; saved Ctrl+Alt/Off modes and explicit shortcuts retain their ownership.
 ## References
 
 - [Archived change](../../openspec/changes/archive/2026-11-19-cursor-keyboard-and-selection-flow/proposal.md)
-- [Native and headless evidence](../reports/ux-audit-2026-11-18-phase4/README.md)
+- Native and headless evidence

@@ -316,5 +316,5 @@ tabs. The updated browser checks prove draft, selected-hit and result-scroll
 retention across pages; standard-desktop common fields fit without scrolling;
 Search can start from Saved; and off-page validation opens Advanced. Eleven
 Daylight/Night, narrow and enlarged captures are in
-[evidence](evidence/workspace-find-redesign/capability-preview/README.md).
+evidence.
 These are synthetic preview checks only; native implementation remains pending.

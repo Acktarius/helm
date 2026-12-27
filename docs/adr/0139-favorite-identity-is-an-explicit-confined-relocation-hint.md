@@ -79,4 +79,4 @@ targets do not become P1 gates. See the coverage index for actual results.
 - Archive: [F7 archive](../../openspec/changes/archive/2026-11-15-favorite-durable-identity/proposal.md)
 - Main capabilities: [folder-identity](../../openspec/specs/folder-identity/spec.md) and [folder-navigation](../../openspec/specs/folder-navigation/spec.md).
 - User support matrix: [favorite health and moved folders](../user-guide.md#favorite-health-and-moved-folders).
-- Evidence: [coverage and limits](../../design/workspace-refresh/evidence/favorite-durable-identity/coverage.md).
+- Evidence: coverage and limits.

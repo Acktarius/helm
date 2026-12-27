@@ -186,7 +186,7 @@ does not record favorite health or identity. See the
 [user flow and support limits](user-guide.md#favorite-health-and-moved-folders)
 and [same-process CLI loop](running-helm.md#favorite-relocation-cli-loop).
 
-The [executed CLI loops](../design/workspace-refresh/evidence/favorite-durable-identity/cli-product-loops/README.md)
+The executed CLI loops
 cover Windows NTFS and Linux ext4 with fresh-process persistence checks. Desktop
 and terminal consume the same core observations and confirmation command. Native
 macOS was skipped by explicit user waiver; portable policy and Apple-target

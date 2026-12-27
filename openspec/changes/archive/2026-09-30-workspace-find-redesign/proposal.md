@@ -55,7 +55,7 @@ verification are complete. Native Windows evidence and the recorded visual
 departures/limits were accepted by the user before archive. Linux and macOS
 coverage is limited to the runs explicitly recorded in the evidence.
 The desktop-find, find-files and frontend-api deltas are synced to main specs.
-See [review evidence](../../../../design/workspace-refresh/evidence/workspace-find-redesign/review/README.md).
+See review evidence.
 
 ## Decision record
 

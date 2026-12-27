@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-11-17
 - **Area**: helm-core / listing engine, workspace; helm-vfs / local watcher
-- **Related**: [ADR-0011](0011-entryid-stability-scoped-to-one-enumeration.md) (amended), ADR-0014, ADR-0054, [archive](../../openspec/changes/archive/2026-11-17-pane-state-survives-refresh/proposal.md), [UX audit](../reports/ux-audit-2026-11-17.md)
+- **Related**: [ADR-0011](0011-entryid-stability-scoped-to-one-enumeration.md) (amended), ADR-0014, ADR-0054, [archive](../../openspec/changes/archive/2026-11-17-pane-state-survives-refresh/proposal.md), UX audit
 
 ## Context
 

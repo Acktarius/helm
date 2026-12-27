@@ -61,4 +61,4 @@ learned folder suggestions are outside this export contract.
 - [Archived design](../../openspec/changes/archive/2026-11-16-favorites-import-export/design.md)
 - [Interchange contract](../../openspec/specs/favorites-interchange/spec.md)
 - [Checked portable example](../../crates/helm-core/favorites-export.toml.example)
-- [Executed round trips](../../design/workspace-refresh/evidence/favorites-import-export/doc-examples/README.md)
+- Executed round trips

@@ -64,4 +64,4 @@ listing and preview variants need a matching core.
 - [Archived change and evidence](../../openspec/changes/archive/2026-10-30-favorites-quick-access/proposal.md)
 - [Keymap customization contract](../../openspec/specs/keymap-customization/spec.md)
 - [Command registry contract](../../openspec/specs/command-registry/spec.md)
-- [Evidence](../../design/workspace-refresh/evidence/favorites-quick-access/README.md)
+- Evidence

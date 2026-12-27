@@ -60,4 +60,4 @@ selection, sort and quick-filter restrictions; their exit needs no default chord
 - [Archived design and evidence](../../openspec/changes/archive/2026-09-30-workspace-find-redesign/design.md)
 - [Find contract](../../openspec/specs/find-files/spec.md)
 - [Desktop contract](../../openspec/specs/desktop-find/spec.md)
-- [Review and product-loop receipts](../../design/workspace-refresh/evidence/workspace-find-redesign/review/README.md)
+- Review and product-loop receipts
