@@ -662,6 +662,9 @@ fn visit_does_not_touch_the_provider_or_the_drive_probe() {
     let mut ws =
         Workspace::new_with_drives(mounts, path("/"), path("/a"), drives).expect("workspace");
     wait_listed(&ws, PaneSide::Left);
+    // F137: the other pane lists in the background too, and its call would be
+    // counted as ours if it came late.
+    wait_listed(&ws, PaneSide::Right);
     ws.drives().read();
     let probes_after_hydrate = hits.load(Ordering::SeqCst);
     let (_clock, shared) = clock();

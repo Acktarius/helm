@@ -1064,7 +1064,7 @@ fn run_continuous_discovery(
             clock.as_ref(),
             RoundSource::Background,
         ) {
-            pending_event = Some((generation, Instant::now() + options.event_debounce));
+            pending_event = Some((generation, clock.now() + options.event_debounce));
         }
 
         if stop.try_recv().is_ok() {
@@ -1074,7 +1074,9 @@ fn run_continuous_discovery(
         let next_browse = Instant::now() + options.refresh_interval;
         loop {
             let now = Instant::now();
-            if pending_event.is_some_and(|(_, deadline)| deadline <= now) {
+            let debounce_left =
+                pending_event.map(|(_, deadline)| deadline.saturating_duration_since(clock.now()));
+            if debounce_left.is_some_and(|left| left.is_zero()) {
                 if let Some((generation, _)) = pending_event.take() {
                     state.publish_if_current(generation, &events);
                 }
@@ -1083,9 +1085,11 @@ fn run_continuous_discovery(
                 break;
             }
 
-            let wake_at =
-                pending_event.map_or(next_browse, |(_, deadline)| deadline.min(next_browse));
-            match stop.recv_timeout(wake_at.saturating_duration_since(now)) {
+            let refresh_left = next_browse.saturating_duration_since(now);
+            let wait = debounce_left
+                .filter(|left| !left.is_zero())
+                .map_or(refresh_left, |left| left.min(refresh_left));
+            match stop.recv_timeout(wait) {
                 Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -1144,6 +1148,7 @@ fn discovery_error_key(error: &DiscoveryError) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::test_support::LocalTestClock;
     use crate::command::PaneSide;
     use crate::error::CoreError;
     use crate::locations::LocationKind;
@@ -2619,37 +2624,30 @@ mod tests {
         };
         let probe = FakeDiscovery::scripted(vec![first, changed, newest]);
         let vfs = FakeVfs::builder().dir("/").build();
-        let mut ws = workspace_with_drives(
-            vfs,
-            "/",
-            "/",
+        let clock = LocalTestClock::new();
+        let mut ws = Workspace::new_with_clock_and_drives(
+            mounts(vfs),
+            vp("/"),
+            vp("/"),
+            Arc::new(clock.clone()),
             DriveCache::new(Box::new(FixedProbe {
                 snapshot: Mutex::new(DriveSnapshot::default()),
                 calls: AtomicUsize::new(0),
             })),
-        );
+        )
+        .expect("workspace must open");
         ws.set_discovery_probe(Arc::new(probe.clone()));
         let events = ws.subscribe();
         let _ = events.drain();
-        ws.start_continuous_discovery(continuous_options(
-            Duration::from_millis(2),
-            Duration::from_millis(30),
-        ))
-        .expect("worker must spawn");
+        // F141: the debounce runs on the stopped clock, so a slow computer
+        // cannot let an intermediate generation out between two rounds.
+        let debounce = Duration::from_millis(1);
+        ws.start_continuous_discovery(continuous_options(Duration::from_millis(2), debounce))
+            .expect("worker must spawn");
 
-        wait_for_browses(&probe, 3);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let result = loop {
-            let result = ws.discovered_locations();
-            if result.candidates.len() == source_len.min(MAX_DISCOVERED_LOCATIONS) {
-                break result;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "newest scripted snapshot did not reach the shared cache"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        };
+        // A fourth browse means the third round is recorded and its event queued.
+        wait_for_browses(&probe, 4);
+        let result = ws.discovered_locations();
         assert_eq!(
             result.candidates.len(),
             source_len.min(MAX_DISCOVERED_LOCATIONS)
@@ -2663,6 +2661,7 @@ mod tests {
             "cache must hold the newest snapshot, got {:?}",
             result.candidates
         );
+        clock.advance(debounce);
         assert_eq!(wait_for_location_events(&events, 1), vec![3]);
         std::thread::sleep(Duration::from_millis(10));
         assert!(
