@@ -19,7 +19,7 @@ existing binaries. Binary distributions need the renderer notices and the
 separate notices for its embedded assets. Hayro's fonts carry the PDFium
 BSD notice, Adobe CMaps carry their own redistribution terms, and the
 bundled color profiles are CC0. The desktop bundle carries the
-[locked renderer notices](../../apps/helm-desktop/resources/PDF-THIRD-PARTY-NOTICES.txt)
+[locked renderer notices](../../apps/helm-desktop/resources/THIRD-PARTY-NOTICES.txt)
 as a resource. The static TUI release includes the same notices beside
 the executable.
 

@@ -8,6 +8,9 @@
 >
 > Founding narrative and rejected alternatives: [ARCHITECTURE.md](ARCHITECTURE.md) §4.
 > Workspace layout: [monorepo.md](monorepo.md).
+>
+> After any dependency change, rewrite the licence notices: see
+> [packaging.md](packaging.md#third-party-notices).
 
 ---
 

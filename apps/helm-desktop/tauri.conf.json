@@ -29,7 +29,7 @@
     "resources": {
       "../../LICENSE": "LICENSE.txt",
       "frontend/src/icons/PHOSPHOR-LICENSE": "resources/PHOSPHOR-LICENSE.txt",
-      "resources/PDF-THIRD-PARTY-NOTICES.txt": "resources/PDF-THIRD-PARTY-NOTICES.txt"
+      "resources/THIRD-PARTY-NOTICES.txt": "resources/THIRD-PARTY-NOTICES.txt"
     },
     "targets": [
       "appimage",

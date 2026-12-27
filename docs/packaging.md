@@ -208,9 +208,21 @@ Keep the optional `unrar` feature off in distributed builds. The native UnRAR
 code bundled by `unrar_sys` has restrictions beyond the Rust wrapper's
 license. Helm grants no linking exception for it. See [ADR-0031](adr/0031-rar-behind-default-off-unrar-feature.md).
 
-## PDF renderer notices
+## Third-party notices
 
-Desktop bundles include the locked Hayro and embedded asset notices as a
-Tauri resource. The static TUI release publishes the same notice beside
-the binary and checksum. Refresh these notices from the crate sources
-when upgrading Hayro or its embedded assets.
+[`THIRD-PARTY-NOTICES.txt`](../apps/helm-desktop/resources/THIRD-PARTY-NOTICES.txt)
+holds the licence texts of every Rust and JavaScript library Helm ships.
+Desktop bundles include it as a Tauri resource. The static TUI release
+publishes it beside the binary and checksum.
+
+Rewrite it after every dependency change, and commit it with that change:
+
+```sh
+cargo fetch --locked
+npm --prefix apps/helm-desktop/frontend ci
+node scripts/third-party-notices.mjs
+```
+
+The script fails when a library has no licence text, or a licence that is not
+on its GPLv3-compatible list. The release workflow runs it with `--check` and
+stops when the file is out of date.

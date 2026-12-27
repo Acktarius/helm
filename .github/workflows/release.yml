@@ -83,6 +83,13 @@ jobs:
       # beforeBuildCommand in tauri.conf.json runs npm ci + build from
       # projectPath (apps/helm-desktop). No separate frontend step required.
 
+      - name: Check third-party licence notices
+        if: runner.os == 'Linux'
+        run: |
+          npm --prefix apps/helm-desktop/frontend ci
+          node --test scripts/ci/license-package.test.cjs
+          node scripts/third-party-notices.mjs --check
+
       # Export signing vars to GITHUB_ENV only when each secret is non-empty.
       # Unconditional `env: SECRET: ${{ secrets.X }}` on tauri-action injects ""
       # for unset secrets; tauri-action then tries to import an empty cert and
@@ -300,7 +307,7 @@ jobs:
           cp target/x86_64-unknown-linux-musl/release/helm-tui "dist/$name"
           chmod +x "dist/$name"
           cp LICENSE "dist/$name.LICENSE.txt"
-          cp apps/helm-desktop/resources/PDF-THIRD-PARTY-NOTICES.txt "dist/$name.PDF-THIRD-PARTY-NOTICES.txt"
+          cp apps/helm-desktop/resources/THIRD-PARTY-NOTICES.txt "dist/$name.THIRD-PARTY-NOTICES.txt"
           (cd dist && sha256sum "$name" > "$name.sha256")
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
@@ -313,7 +320,7 @@ jobs:
             "dist/${{ steps.artifact.outputs.name }}" \
             "dist/${{ steps.artifact.outputs.name }}.sha256" \
             "dist/${{ steps.artifact.outputs.name }}.LICENSE.txt" \
-            "dist/${{ steps.artifact.outputs.name }}.PDF-THIRD-PARTY-NOTICES.txt" \
+            "dist/${{ steps.artifact.outputs.name }}.THIRD-PARTY-NOTICES.txt" \
             --clobber
 
       - name: Upload workflow artifacts (dispatch)
@@ -325,5 +332,5 @@ jobs:
             dist/${{ steps.artifact.outputs.name }}
             dist/${{ steps.artifact.outputs.name }}.sha256
             dist/${{ steps.artifact.outputs.name }}.LICENSE.txt
-            dist/${{ steps.artifact.outputs.name }}.PDF-THIRD-PARTY-NOTICES.txt
+            dist/${{ steps.artifact.outputs.name }}.THIRD-PARTY-NOTICES.txt
           if-no-files-found: error

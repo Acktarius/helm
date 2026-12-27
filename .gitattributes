@@ -10,3 +10,7 @@ docs/** text=auto eol=lf
 
 # Shell scripts run under bash on every CI OS, Windows included; CRLF breaks them.
 *.sh text eol=lf
+
+# Compared byte for byte by scripts/third-party-notices.mjs on every system.
+apps/helm-desktop/resources/THIRD-PARTY-NOTICES.txt text eol=lf
+scripts/licences/*.txt text eol=lf
