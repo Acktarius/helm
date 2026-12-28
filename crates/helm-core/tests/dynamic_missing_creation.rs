@@ -177,6 +177,17 @@ fn missing(f: &mut Fx, text: &str, intent: &str) -> (String, Value, Value) {
 fn args(id: &str, capture: &Value, plan: &Value, intent: &str, confirmed: bool) -> Value {
     json!({"id":id,"expected":plan["resolved"]["target"],"capture":capture,"intent":intent,"confirmed":confirmed})
 }
+/// A job counts as finished a moment before its Undo step is there.
+fn undo_gets_ready(engine: &helm_ops::Engine) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        if matches!(engine.undo_status(), EngineUndoStatus::Ready(_)) {
+            return true;
+        }
+        std::thread::yield_now();
+    }
+    false
+}
 fn creation(f: &mut Fx, intent: &str) -> Value {
     let mut r = query(
         &mut f.ws,
@@ -559,7 +570,7 @@ fn cancellation_settles_current_success_before_publishing_created_prefix_and_sto
     assert_eq!(r["created"].as_array().expect("created").len(), 1);
     assert_eq!(f.engine.jobs().len(), 1);
     assert_eq!(before, f.ws.session_snapshot());
-    assert!(matches!(f.engine.undo_status(), EngineUndoStatus::Ready(_)));
+    assert!(undo_gets_ready(&f.engine));
 }
 #[test]
 fn stale_capture_after_inflight_job_keeps_real_success_and_undo_without_next_submission() {
@@ -580,7 +591,7 @@ fn stale_capture_after_inflight_job_keeps_real_success_and_undo_without_next_sub
     assert_eq!(r["status"], "stale");
     assert_eq!(r["created"].as_array().expect("created").len(), 1);
     assert_eq!(f.engine.jobs().len(), 1);
-    assert!(matches!(f.engine.undo_status(), EngineUndoStatus::Ready(_)));
+    assert!(undo_gets_ready(&f.engine));
 }
 #[test]
 fn registry_exposes_real_creation_handler_but_refuses_all_bindings() {
@@ -1334,7 +1345,7 @@ fn day_or_environment_change_after_first_effect_stops_without_redirect_or_next_j
         assert_eq!(r["created"][0]["target"], local("base/2026"));
         assert_eq!(f.engine.jobs().len(), 1);
         assert_eq!(before, f.ws.session_snapshot());
-        assert!(matches!(f.engine.undo_status(), EngineUndoStatus::Ready(_)));
+        assert!(undo_gets_ready(&f.engine));
     }
 }
 #[test]
@@ -1387,7 +1398,7 @@ fn cancellation_during_final_normal_open_remains_cancelled_with_completed_effect
     assert_eq!(r["created"].as_array().expect("proof").len(), 1);
     assert_eq!(f.engine.jobs().len(), 1);
     assert_eq!(before, f.ws.session_snapshot());
-    assert!(matches!(f.engine.undo_status(), EngineUndoStatus::Ready(_)));
+    assert!(undo_gets_ready(&f.engine));
 }
 #[test]
 fn availability_is_derived_from_retained_plans_and_performs_zero_resolution_work() {
