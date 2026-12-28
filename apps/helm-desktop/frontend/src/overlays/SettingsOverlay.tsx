@@ -12,6 +12,7 @@
  * control. Tab cycles search → section list → (the active section's
  * controls) → Done.
  */
+import { HELM_VERSION } from "../version";
 import { createEffect, createResource, createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 
 import { type PhosphorIconName } from "../icons/phosphor";
@@ -401,7 +402,7 @@ export function SettingsOverlay(props: SettingsOverlayProps) {
             </ul>
           </Show>
         </Show>
-        <p class="settings-overlay__brand">Helm</p>
+        <p class="settings-overlay__brand">Helm {HELM_VERSION}</p>
       </aside>
       <div class="settings-overlay__main">
         <Show when={props.onBackToHelp}>

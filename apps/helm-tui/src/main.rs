@@ -28,15 +28,17 @@ fn main() {
     if let Some(code) = helm_core::run_pdf_worker_if_requested() {
         std::process::exit(code);
     }
-    let root = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::current_dir().unwrap_or_else(|err| {
-                eprintln!("helm-tui: no working directory: {err}");
-                std::process::exit(1);
-            })
-        });
+    let first = std::env::args().nth(1);
+    if first.as_deref() == Some("--version") {
+        println!("helm-tui {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    let root = first.map(PathBuf::from).unwrap_or_else(|| {
+        std::env::current_dir().unwrap_or_else(|err| {
+            eprintln!("helm-tui: no working directory: {err}");
+            std::process::exit(1);
+        })
+    });
 
     match ShellState::open(&root) {
         Ok(state) => {

@@ -543,7 +543,7 @@ const SESSION_COMPLETE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Helm CLI.
 #[derive(Debug, Parser)]
-#[command(name = "helm-cli", about = "Helm headless CLI client")]
+#[command(name = "helm-cli", version, about = "Helm headless CLI client")]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Commands,
@@ -14516,6 +14516,12 @@ mod favorite_identity_output_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_version_can_be_asked() {
+        let command = <Cli as clap::CommandFactory>::command();
+        assert_eq!(command.get_version(), Some(env!("CARGO_PKG_VERSION")));
+    }
 
     #[test]
     fn review5_recovery_engine_uses_saved_global_transfer_limit() {
