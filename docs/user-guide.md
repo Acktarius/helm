@@ -2263,6 +2263,10 @@ Open **Commands** with **Ctrl+P** on desktop or in the terminal.
   contains the file wildcard, **Ignore dates** and timestamp tolerance.
   Select **Compare** after changing settings. This starts a new comparison
   and clears row overrides.
+- One or both folders can be on a network share. Often those changes
+  cannot be undone, so check the review first. Some servers and USB sticks give Helm no way
+  to notice that a file was replaced after your review; Helm then says so and
+  does not synchronize.
 - **All**, **Different** and **Issues** cover the whole comparison. Scroll
   continuously or focus the results and use the arrow keys, Page Up, Page Down,
   Home and End. The counts update as Helm compares the folders. In the terminal,

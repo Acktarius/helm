@@ -59,7 +59,13 @@ fn inspect(file: &fs::File, path: &VPath) -> Result<(u64, ObjectIdentity)> {
     {
         use helm_platform::fs_no_follow::{node_info, volume_file_system};
         use std::os::windows::fs::MetadataExt;
-        let info = node_info(file).map_err(|error| map_io_error(&error, path))?;
+        let info = node_info(file).map_err(|_| {
+            invalid(
+                path,
+                "Synchronization is not possible here: this location gives Helm no way to \
+                 notice that a file was replaced after your review",
+            )
+        })?;
         if info.attributes & 0x400 != 0 || metadata.creation_time() == 0 {
             return Err(invalid(
                 path,

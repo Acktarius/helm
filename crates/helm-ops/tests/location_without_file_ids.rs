@@ -8,7 +8,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use helm_ops::{ConflictPolicy, Engine, JobRequest, JobSpec, JobState, Journal};
+use helm_ops::{ConflictPolicy, Engine, EngineUndoStatus, JobRequest, JobSpec, JobState, Journal};
+use helm_platform::fs_no_follow::no_file_ids::{pretend_for_test, Server};
 use helm_vfs::{LocalProvider, MountTable, MountedProvider, VPath};
 
 /// Past every small-file shortcut, and past the size Helm reads for Undo.
@@ -28,9 +29,9 @@ struct Fixture {
     engine: Engine,
 }
 
-fn fixture() -> Fixture {
+fn fixture(server: Server) -> Fixture {
     let root = tempfile::tempdir().expect("owned fixture");
-    helm_platform::fs_no_follow::no_file_ids::pretend_for_test(root.path()).expect("share");
+    pretend_for_test(root.path(), server).expect("share");
     let mut fixture = fixture_on(root.path(), "work");
     fixture._root = Some(root);
     fixture
@@ -75,6 +76,8 @@ impl Fixture {
         let state = self.engine.wait(job);
         let failures = self.engine.failures(job, 0, 10);
         assert_eq!(state, Some(JobState::Completed), "{failures:?}");
+        let undo = self.engine.undo_status();
+        assert!(!matches!(undo, EngineUndoStatus::Ready(_)), "{undo:?}");
     }
 }
 
@@ -182,17 +185,20 @@ fn work_inside(f: &Fixture) {
 
 #[test]
 fn files_and_folders_move_there_and_back() {
-    move_there_and_back(&fixture());
+    move_there_and_back(&fixture(Server::WithoutIds));
+    move_there_and_back(&fixture(Server::WithOldIds));
 }
 
 #[test]
 fn files_there_can_be_replaced() {
-    replace_there(&fixture());
+    replace_there(&fixture(Server::WithoutIds));
+    replace_there(&fixture(Server::WithOldIds));
 }
 
 #[test]
 fn work_inside_that_location_succeeds() {
-    work_inside(&fixture());
+    work_inside(&fixture(Server::WithoutIds));
+    work_inside(&fixture(Server::WithOldIds));
 }
 
 /// The same on a real server: set `HELM_TEST_SHARE` to a share, `\\server\share`.

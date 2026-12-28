@@ -15,7 +15,7 @@ fn file_id_info(file: &File) -> io::Result<windows::Win32::Storage::FileSystem::
     };
 
     #[cfg(debug_assertions)]
-    if no_file_ids::covers(file) {
+    if no_file_ids::covers(file).is_some() {
         return Err(io::ErrorKind::Unsupported.into());
     }
     let mut id = FILE_ID_INFO::default();
@@ -32,6 +32,98 @@ fn file_id_info(file: &File) -> io::Result<windows::Win32::Storage::FileSystem::
     Ok(id)
 }
 
+/// [`file_id_info`], or on a network share the 64-bit ID that servers answered
+/// before it. That one is as good at telling files apart, but such a server
+/// was seen to report old change times, and Undo rests on those. So
+/// [`node_identity`], which decides where Undo works, does not use it. FAT and
+/// exFAT are left out, because their old IDs change with a rename.
+#[cfg(windows)]
+fn file_id_info_or_old(
+    file: &File,
+) -> io::Result<windows::Win32::Storage::FileSystem::FILE_ID_INFO> {
+    file_id_info(file).or_else(|error| old_network_file_id(file).ok_or(error))
+}
+
+/// Whether an open file is on a network share.
+#[cfg(windows)]
+fn on_network(file: &File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileRemoteProtocolInfo, GetFileInformationByHandleEx, FILE_REMOTE_PROTOCOL_INFO,
+    };
+
+    /// Windows refuses this buffer with "Invalid access to memory location"
+    /// unless it starts at a multiple of 8, which the structure does not ask for.
+    #[repr(C, align(8))]
+    #[derive(Default)]
+    struct Aligned(FILE_REMOTE_PROTOCOL_INFO);
+
+    #[cfg(debug_assertions)]
+    if let Some(server) = no_file_ids::covers(file) {
+        return server == no_file_ids::Server::WithOldIds;
+    }
+    let mut protocol = Aligned::default();
+    // SAFETY: `file` owns a live handle; the buffer matches the class.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileRemoteProtocolInfo,
+            std::ptr::from_mut(&mut protocol.0).cast(),
+            std::mem::size_of::<FILE_REMOTE_PROTOCOL_INFO>() as u32,
+        )
+    }
+    .is_ok()
+}
+
+/// [`on_network`] for a file on the volume `serial`, asked once per volume.
+#[cfg(windows)]
+fn volume_on_network(file: &File, serial: u64) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, PoisonError};
+    static KNOWN: Mutex<Option<HashMap<u64, bool>>> = Mutex::new(None);
+
+    #[cfg(debug_assertions)]
+    if no_file_ids::covers(file).is_some() {
+        return on_network(file);
+    }
+    *KNOWN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(HashMap::new)
+        .entry(serial)
+        .or_insert_with(|| on_network(file))
+}
+
+#[cfg(windows)]
+fn old_network_file_id(file: &File) -> Option<windows::Win32::Storage::FileSystem::FILE_ID_INFO> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ID_128, FILE_ID_INFO,
+    };
+
+    if !on_network(file) {
+        return None;
+    }
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `file` owns a live handle; `info` is the structure asked for.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+    let id = u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow);
+    // Servers without IDs answer with one of these for every file.
+    if id == 0 || id == u64::MAX {
+        return None;
+    }
+    let mut identifier = [0; 16];
+    identifier[..8].copy_from_slice(&id.to_le_bytes());
+    Some(FILE_ID_INFO {
+        VolumeSerialNumber: info.dwVolumeSerialNumber.into(),
+        FileId: FILE_ID_128 {
+            Identifier: identifier,
+        },
+    })
+}
+
 /// Makes one test folder behave like a server that reports no file IDs. It is
 /// kept by path, so it holds on every thread and no other test notices.
 #[cfg(all(windows, debug_assertions))]
@@ -39,25 +131,38 @@ pub mod no_file_ids {
     use std::path::{Path, PathBuf};
     use std::sync::RwLock;
 
-    static FOLDERS: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Server {
+        /// Reports no file IDs at all.
+        WithoutIds,
+        /// Knows only the older question, like some servers do.
+        WithOldIds,
+    }
 
-    /// Stop reporting file IDs for `folder` and everything in it.
-    pub fn pretend_for_test(folder: &Path) -> std::io::Result<()> {
+    static FOLDERS: RwLock<Vec<(PathBuf, Server)>> = RwLock::new(Vec::new());
+
+    /// Treat `folder` and everything in it as if it was on that `server`.
+    pub fn pretend_for_test(folder: &Path, server: Server) -> std::io::Result<()> {
         let folder = folder.canonicalize()?;
         FOLDERS
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(folder);
+            .push((folder, server));
         Ok(())
     }
 
-    pub(super) fn covers(file: &std::fs::File) -> bool {
+    pub(super) fn covers(file: &std::fs::File) -> Option<Server> {
         let folders = FOLDERS
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !folders.is_empty()
-            && crate::rename_no_replace::final_windows_directory_path(file)
-                .is_ok_and(|path| folders.iter().any(|folder| path.starts_with(folder)))
+        if folders.is_empty() {
+            return None;
+        }
+        let path = crate::rename_no_replace::final_windows_directory_path(file).ok()?;
+        folders
+            .iter()
+            .find(|(folder, _)| path.starts_with(folder))
+            .map(|(_, server)| *server)
     }
 }
 
@@ -87,7 +192,7 @@ fn identify(path: &Path) -> io::Result<(File, [u64; 4])> {
         .share_mode(FILE_SHARE_DELETE.0 | FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)?;
-    let info = file_id_info(&file)?;
+    let info = file_id_info_or_old(&file)?;
     let birth = file.metadata()?.creation_time();
     if birth == 0 || info.FileId.Identifier.iter().all(|byte| *byte == 0) {
         return Err(io::Error::new(
@@ -168,6 +273,9 @@ pub fn open_for_rename(path: &Path) -> io::Result<(File, u32, Option<[u64; 4]>)>
 #[cfg(windows)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NodeInfo {
+    /// On a network share, where the server may set the hidden attribute from
+    /// the name alone: every name that starts with a dot is hidden.
+    pub network: bool,
     pub links: u32,
     pub volume_serial: u64,
     pub file_id: u128,
@@ -283,7 +391,7 @@ pub(crate) fn query_all(
 /// (all zero) is refused as unsupported rather than given a fake identity.
 #[cfg(windows)]
 pub fn node_info(file: &File) -> io::Result<NodeInfo> {
-    let id = file_id_info(file)?;
+    let id = file_id_info_or_old(file)?;
     let all = query_all(file)?;
     let (basic, standard) = (all.BasicInformation, all.StandardInformation);
     let file_id = u128::from_le_bytes(id.FileId.Identifier);
@@ -294,6 +402,7 @@ pub fn node_info(file: &File) -> io::Result<NodeInfo> {
         ));
     }
     Ok(NodeInfo {
+        network: volume_on_network(file, id.VolumeSerialNumber),
         links: standard.NumberOfLinks,
         volume_serial: id.VolumeSerialNumber,
         file_id,
@@ -346,7 +455,7 @@ pub fn node_identity(file: &File) -> io::Result<(u64, u128, u32)> {
 /// a single `GetFileInformationByHandleEx(FileIdInfo)` call.
 #[cfg(windows)]
 pub fn file_id_only(file: &File) -> io::Result<(u64, u128)> {
-    let id = file_id_info(file)?;
+    let id = file_id_info_or_old(file)?;
     let file_id = u128::from_le_bytes(id.FileId.Identifier);
     if file_id == 0 {
         return Err(io::Error::new(

@@ -838,6 +838,14 @@ fn metadata_fingerprint(_metadata: &fs::Metadata) -> Option<MetadataFingerprint>
 fn node_fingerprint(info: helm_platform::fs_no_follow::NodeInfo) -> Option<MetadataFingerprint> {
     const TICKS_PER_SECOND: i64 = 10_000_000;
     const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x20;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    // Helm's own temporary names start with a dot, and a server may hide those.
+    let ignored = FILE_ATTRIBUTE_ARCHIVE
+        | if info.network {
+            FILE_ATTRIBUTE_HIDDEN
+        } else {
+            0
+        };
     let inode = u64::try_from(info.file_id).ok()?;
     let split = |ticks: i64| {
         (
@@ -852,7 +860,7 @@ fn node_fingerprint(info: helm_platform::fs_no_follow::NodeInfo) -> Option<Metad
         inode,
         // NTFS sets FILE_ATTRIBUTE_ARCHIVE on a rename; it is a backup-tool
         // hint, not identity, and would make every quarantine look changed.
-        mode: info.attributes & !FILE_ATTRIBUTE_ARCHIVE,
+        mode: info.attributes & !ignored,
         length: info.length,
         mtime_seconds,
         mtime_nanoseconds,
@@ -1005,6 +1013,21 @@ mod in_place_tests {
         );
         assert_eq!(calls, 1);
         assert!(read_proof_bytes(&b"byte"[..], &mut proof).is_none());
+    }
+
+    /// Such a server hides a file while it has one of Helm's temporary names.
+    #[test]
+    fn only_on_a_network_share_the_hidden_attribute_is_not_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = fs::File::create(dir.path().join("a.txt")).unwrap();
+        for (network, same) in [(true, true), (false, false)] {
+            let mut info = helm_platform::fs_no_follow::node_info(&file).unwrap();
+            assert!(!info.network);
+            info.network = network;
+            let shown = node_fingerprint(info);
+            info.attributes |= 0x2;
+            assert_eq!(node_fingerprint(info) == shown, same);
+        }
     }
 
     #[test]

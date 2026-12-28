@@ -34,6 +34,14 @@ Synchronization stops if reviewed facts change or the provider cannot establish 
 
 An approval covers individual filesystem operations. A later failure leaves the results of earlier successful jobs in place.
 
+## Amendment (2026-12-28)
+
+Network shares take part when the server identifies its files, by `FILE_ID_INFO` or
+the older 64-bit file index. Reviewed files are still checked by content before they
+are replaced or removed. With the older index, results cannot be undone. A location without any
+file IDs is refused with that reason. Roots are also compared by folder identity, so
+one folder reached under two names is not synchronized with itself.
+
 ## References
 
 - [Archived design](../../openspec/changes/archive/2026-11-30-directory-compare-and-sync/design.md)

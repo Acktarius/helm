@@ -992,7 +992,11 @@ impl BoundRoot {
         }
         #[cfg(windows)]
         {
-            if !self.ntfs || !windows_plain_directory(self.accepted_directory.mode) {
+            // Synchronization binds a provider to one folder only after it has
+            // checked and pinned that folder itself, on a server too.
+            if !(self.ntfs || self.sync_prefix.is_some())
+                || !windows_plain_directory(self.accepted_directory.mode)
+            {
                 return StrongPathGeometry::Unsupported;
             }
             let mut current = self.base.clone();

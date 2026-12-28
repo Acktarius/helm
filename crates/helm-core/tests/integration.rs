@@ -15,6 +15,7 @@ mod connection_attempt_wire;
 mod cursor_generation;
 mod diag_watch_retention;
 mod directory_sync;
+mod directory_sync_network;
 mod directory_sync_plan;
 mod discovered_locations_contract;
 mod discovery_observations;

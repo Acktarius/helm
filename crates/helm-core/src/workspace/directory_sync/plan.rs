@@ -547,11 +547,19 @@ fn check_roots(
                 .to_os_path(&root.relative)
                 .map_err(|error| error.to_string())?;
             let canonical = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
-            VPath::from_os_path(&canonical).map_err(|error| error.to_string())
+            Ok::<_, String>(if fold {
+                canonical.to_string_lossy().to_lowercase().into()
+            } else {
+                canonical
+            })
         };
-        if overlaps(&native(left)?, &native(right)?) {
+        let (left, right) = (native(left)?, native(right)?);
+        if left.starts_with(&right) || right.starts_with(&left) {
             return Err("Synchronization roots overlap on disk".into());
         }
+    }
+    if same_folder_inside(left, right) || same_folder_inside(right, left) {
+        return Err("Synchronization roots overlap on disk".into());
     }
     if expected[0]
         .as_ref()
@@ -563,6 +571,19 @@ fn check_roots(
         return Err("Synchronization roots refer to the same directory".into());
     }
     Ok(())
+}
+
+/// Whether `outer` is `inner` or a folder above it, whatever they are called:
+/// one folder can have two paths, for example through two names of a server.
+fn same_folder_inside(inner: &Root, outer: &Root) -> bool {
+    let Some(outer) = observe_identity(outer, "").ok().flatten() else {
+        return false;
+    };
+    let segments = inner.relative.segments();
+    (0..=segments.len()).any(|end| {
+        let folder = VPath::from_segments(segments[..end].to_vec());
+        inner.provider.observe_identity(&folder).ok().flatten() == Some(outer)
+    })
 }
 
 /// Validate every ancestor without following links. Absent ancestors are
@@ -733,6 +754,15 @@ impl ReviewedStep {
         Ok((dir, leaf))
     }
 
+    /// Whether Undo works where `path` is. A server can be good enough to
+    /// check a reviewed file by its content and still not for Undo.
+    fn can_undo(&self, side: usize, path: &str) -> bool {
+        let root = &self.roots[side];
+        root.provider
+            .capabilities_at(&root.path(path))
+            .is_ok_and(|can| can.strong_mutation_proof)
+    }
+
     fn run(
         &self,
         ctx: &ItemContext<'_>,
@@ -760,7 +790,9 @@ impl ReviewedStep {
                     .capture_mutation_proof(&leaf)
                     .ok()
                     .filter(|_| {
-                        dir.provider().observe_identity(&leaf).ok().flatten() == Some(identity)
+                        self.can_undo(*side, path)
+                            && dir.provider().observe_identity(&leaf).ok().flatten()
+                                == Some(identity)
                     })
                     .map_or_else(
                         || irreversible("The created directory could not be proved for Undo"),
@@ -893,7 +925,9 @@ impl ReviewedStep {
             }
         }
         let proof = match write.finish_with_proof() {
-            Ok(publication) => publication.proof,
+            Ok(publication) => publication
+                .proof
+                .filter(|_| self.can_undo(1 - side, target)),
             Err(error) if self.step.target_proof.is_some() => {
                 return restore_failed_copy(&*to, &write_path, tag, error);
             }
@@ -1083,5 +1117,30 @@ impl Plan {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn one_folder_behind_two_names_is_recognized() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("a/b")).unwrap();
+        std::fs::create_dir(dir.path().join("c")).unwrap();
+        // Separate providers and mounts: only the folders themselves are the same.
+        let root = |name: &str, relative: &str| Root {
+            absolute: VPath::parse(&format!("/{name}{relative}")).unwrap(),
+            relative: VPath::parse(relative).unwrap(),
+            provider: Arc::new(helm_vfs::LocalProvider::new(dir.path().into())),
+            mounts: MountedProvider::new(helm_vfs::MountTable::new()),
+        };
+        let (outer, inner, other) = (root("one", "/a"), root("two", "/a/b"), root("two", "/c"));
+        assert!(same_folder_inside(&inner, &outer));
+        assert!(same_folder_inside(&outer, &root("two", "/a")));
+        assert!(!same_folder_inside(&outer, &inner));
+        assert!(!same_folder_inside(&other, &outer) && !same_folder_inside(&outer, &other));
     }
 }

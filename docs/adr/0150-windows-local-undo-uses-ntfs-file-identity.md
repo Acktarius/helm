@@ -89,3 +89,10 @@ still bound: it gets an unproved identity, is held open like any other root, and
 never treated as NTFS. Copy, move, rename, delete and new folder work there; only
 Undo stays unavailable. Before this, binding refused such a root, so every write to
 it failed with "the root has no stable identity".
+
+On a network share that does not answer `FILE_ID_INFO`, the 64-bit file index from
+`GetFileInformationByHandle` identifies entries for the checks of a reviewed sync
+([ADR-0153](0153-directory-sync-requires-a-reviewed-execution-plan.md)). It does not
+arm Undo: such a server was seen to report a stale change time after an edit. The
+hidden attribute is ignored on network shares, because servers derive it from a
+leading dot, which Helm's temporary names have.
