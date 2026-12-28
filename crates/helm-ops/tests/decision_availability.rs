@@ -723,7 +723,7 @@ fn decision_availability_move_cleanup_is_unavailable_without_query_io_or_recopy(
             let journal = std::fs::read(&path).unwrap();
             let facts = engine.undo_facts(id).unwrap();
             assert!(
-                matches!(failure_choices(&engine, id).retry, DecisionAvailability::Unavailable { reason } if reason.contains("removal"))
+                matches!(failure_choices(&engine, id).retry, DecisionAvailability::Unavailable { reason } if reason.contains("deletion"))
             );
             assert_eq!(vfs.fault_reports(), before_reports);
             assert_eq!(

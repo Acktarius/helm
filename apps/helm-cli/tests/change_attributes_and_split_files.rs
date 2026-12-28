@@ -259,7 +259,7 @@ fn change_attributes_refuses_archive_member_in_workspace_without_modifying_zip()
     );
     let stderr = String::from_utf8_lossy(&mut_out.stderr).to_ascii_lowercase();
     assert!(
-        stderr.contains("unsupported"),
+        stderr.contains("does not support"),
         "expected Unsupported error in stderr, got: {stderr}"
     );
     assert_eq!(

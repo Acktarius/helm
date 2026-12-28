@@ -180,14 +180,14 @@ fn transfer_request_5_3_refusal_stays_editable_without_job() {
     }
     wait_probe(&mut app);
     let text = render_transfer(&mut app);
-    assert!(text.contains("directory does not exist"), "{text}");
+    assert!(text.contains("folder does not exist"), "{text}");
     app.handle_key(press(KeyCode::Enter));
     assert_eq!(jobs(&app), 0);
     for _ in "/missing/".chars() {
         app.handle_key(press(KeyCode::Backspace));
     }
     wait_probe(&mut app);
-    assert!(!render_transfer(&mut app).contains("directory does not exist"));
+    assert!(!render_transfer(&mut app).contains("folder does not exist"));
     app.handle_key(press(KeyCode::Esc));
     assert_eq!(jobs(&app), 0);
 }

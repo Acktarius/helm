@@ -784,19 +784,13 @@ impl BoundRoot {
             use std::os::unix::fs::MetadataExt;
 
             let root_entry = fs::symlink_metadata(root).map_err(|err| VfsError::Io {
-                message: format!(
-                    "cannot inspect local provider root entry {}: {err}",
-                    root.display()
-                ),
+                message: format!("cannot read the folder {}: {err}", root.display()),
             })?;
             let descriptor = fs::File::open(root).map_err(|err| VfsError::Io {
-                message: format!("cannot bind local provider root {}: {err}", root.display()),
+                message: format!("cannot open the folder {}: {err}", root.display()),
             })?;
             let accepted = descriptor.metadata().map_err(|err| VfsError::Io {
-                message: format!(
-                    "cannot inspect bound local provider root {}: {err}",
-                    root.display()
-                ),
+                message: format!("cannot read the folder {}: {err}", root.display()),
             })?;
             if !accepted.is_dir() {
                 return Err(VfsError::NotADirectory {
@@ -806,7 +800,7 @@ impl BoundRoot {
             let base = PathBuf::from(format!("/proc/self/fd/{}", descriptor.as_raw_fd()));
             let proc_view = fs::metadata(&base).map_err(|err| VfsError::Io {
                 message: format!(
-                    "cannot use bound local provider root {} through /proc/self/fd: {err}",
+                    "cannot open the folder {} through /proc/self/fd: {err}",
                     root.display()
                 ),
             })?;
@@ -815,7 +809,7 @@ impl BoundRoot {
             {
                 return Err(VfsError::Io {
                     message: format!(
-                        "bound local provider root {} changed identity through /proc/self/fd",
+                        "the folder {} was replaced while Helm was opening it",
                         root.display()
                     ),
                 });
@@ -850,7 +844,7 @@ impl BoundRoot {
             }
 
             let cannot_bind = |err: io::Error| VfsError::Io {
-                message: format!("cannot bind local provider root {}: {err}", root.display()),
+                message: format!("cannot open the folder {}: {err}", root.display()),
             };
             let accepted_entry = windows_root_identity(root, false).map_err(cannot_bind)?;
             // FILE_SHARE_READ | FILE_SHARE_WRITE, deliberately not
@@ -902,25 +896,24 @@ impl BoundRoot {
             let current_entry =
                 fs::symlink_metadata(&self.textual_root).map_err(|err| VfsError::InvalidInput {
                     message: format!(
-                        "local provider root {} changed while waiting for the mutation lock: {err}",
+                        "the folder {} changed while Helm was waiting to write there: {err}",
                         self.textual_root.display()
                     ),
                 })?;
-            let current_directory = fs::metadata(&self.textual_root).map_err(|err| {
-                VfsError::InvalidInput {
+            let current_directory =
+                fs::metadata(&self.textual_root).map_err(|err| VfsError::InvalidInput {
                     message: format!(
-                        "local provider root {} no longer resolves to its accepted directory: {err}",
+                        "the folder {} is no longer the one Helm opened: {err}",
                         self.textual_root.display()
                     ),
-                }
-            })?;
+                })?;
             if root_identity(&current_entry) != self.accepted_entry
                 || !current_directory.is_dir()
                 || root_identity(&current_directory) != self.accepted_directory
             {
                 return Err(VfsError::InvalidInput {
                     message: format!(
-                        "local provider root {} changed while waiting for the mutation lock",
+                        "the folder {} changed while Helm was waiting to write there",
                         self.textual_root.display()
                     ),
                 });
@@ -948,7 +941,7 @@ impl BoundRoot {
             if !entry_matches || !dir_matches {
                 return Err(VfsError::InvalidInput {
                     message: format!(
-                        "local provider root {} changed while waiting for the mutation lock",
+                        "the folder {} changed while Helm was waiting to write there",
                         self.textual_root.display()
                     ),
                 });
@@ -2375,7 +2368,7 @@ impl LocalProvider {
                 if cheap_entry_identity(real) != Some(*source_identity) {
                     return Err(VfsError::InvalidInput {
                         message: format!(
-                            "{} changed before its undo backup could be created",
+                            "{} changed before Helm could keep a copy for Undo",
                             dest.display()
                         ),
                     });
@@ -2400,7 +2393,10 @@ impl LocalProvider {
                     let _ = helm_platform::rename_no_replace(&paths.backup, real);
                     let _ = remove_marker_if_unchanged(&paths.marker, dest, &marker.content);
                     return Err(VfsError::InvalidInput {
-                        message: format!("{} changed while it was stashed", dest.display()),
+                        message: format!(
+                            "{} changed while Helm was replacing or removing it",
+                            dest.display()
+                        ),
                     });
                 }
                 Ok(Some(marker))

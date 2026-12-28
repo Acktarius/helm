@@ -8636,11 +8636,11 @@ fn failure_availability(
         return DecisionAvailability::Available;
     }
     match failure.identity {
-        FailureIdentity::Scan { .. } => unavailable("Retry unavailable: initial scan has no replayable plan item"),
+        FailureIdentity::Scan { .. } => unavailable("Helm stopped while reading the files. Start the job again instead."),
         FailureIdentity::Item { index, .. } if items.get(index).is_some_and(|item| item.action() == crate::ItemAction::Remove) => {
-            unavailable("Retry unavailable: removal may have partially completed; repeating deletion has no stable identity guard")
+            unavailable("Part of it may already be deleted, so Helm will not repeat the deletion on its own. Check what is left.")
         }
-        _ => unavailable("Retry unavailable: this exact attempt has no proven safe replay after effects and rollback"),
+        _ => unavailable("Part of this step may already be done, so Helm will not repeat it on its own. Check the destination, then start the job again."),
     }
 }
 

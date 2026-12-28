@@ -527,7 +527,7 @@ fn change_attributes_on_archive_member_records_unsupported_and_leaves_zip_intact
         errors
             .errors
             .iter()
-            .any(|e| e.reason.to_ascii_lowercase().contains("unsupported")),
+            .any(|e| e.reason.to_ascii_lowercase().contains("does not support")),
         "expected Unsupported per-item error, got {:?}",
         errors.errors
     );

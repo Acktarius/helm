@@ -209,7 +209,7 @@ fn ask_retry_reopens_source_and_publishes_a_fresh_attempt() {
         .unwrap();
     assert_eq!(engine.wait(job), Some(JobState::AwaitingDecision));
     let parked = engine.job(job).unwrap().parked_failure.unwrap();
-    assert!(parked.reason.contains("verify_mismatch"));
+    assert!(parked.reason.contains("does not match the original"));
     assert!(vfs.metadata(&vp("/target")).is_err());
     engine
         .resolve_failure_observed(job, FailureDecision::Retry, None)

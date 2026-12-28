@@ -4,7 +4,7 @@ import { displayPathText } from "../nativePath";
 import type { QueueDispatchFn } from "./store";
 
 const reasons: Record<ElevationReason, string> = {
-  NotAccessDenied: "The operation failed for a reason other than access permissions.",
+  NotAccessDenied: "Administrator rights would not help here.",
   NotLocal: "Administrator retry is available only on local drives.",
   UnsupportedOperation: "This operation cannot run with administrator rights.",
   PartialEffectPossible: "The operation may already have changed files.",

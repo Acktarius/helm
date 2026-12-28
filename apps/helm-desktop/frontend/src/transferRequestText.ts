@@ -12,14 +12,14 @@ export function transferRefusal(reason: TransferRefusal): string {
     case "StaleCapture": return "The selection or location changed. Cancel and reopen Copy or Move to choose it again.";
     case "Busy": return "Waiting for the previous destination check.";
     case "InvalidPath": return "Enter a full path of at most 1024 bytes, without control characters.";
-    case "Unavailable": return "The source or destination location is unavailable.";
-    case "MissingDirectory": return "The destination directory does not exist. Choose an existing directory.";
-    case "NotDirectory": return "The destination must be a directory for these items.";
-    case "UnsupportedDirectoryAlias": return "This directory link cannot be used safely as a destination.";
-    case "ReadOnly": return "The provider does not support the writes required for this transfer.";
-    case "UnsupportedSource": return "This source cannot be transferred by its provider.";
+    case "Unavailable": return "Helm cannot reach the source or destination. Check that the drive or network folder is available and that you can sign in to it.";
+    case "MissingDirectory": return "The destination folder does not exist. Choose an existing folder.";
+    case "NotDirectory": return "The destination must be a folder for these items.";
+    case "UnsupportedDirectoryAlias": return "Helm cannot safely use this folder link as a destination.";
+    case "ReadOnly": return "Helm cannot write to this destination.";
+    case "UnsupportedSource": return "Helm cannot copy or move from this location.";
     case "SameSource": return "The destination is the source itself. Choose another path.";
-    case "Descendant": return "A directory cannot be transferred into itself or one of its children.";
-    case "IdentityUnavailable": return "Cannot establish whether these directory locations share storage. Choose locations with comparable directory identities.";
+    case "Descendant": return "A folder cannot be copied or moved into itself.";
+    case "IdentityUnavailable": return "Helm cannot tell whether these two folders are the same one. Choose another destination.";
   }
 }

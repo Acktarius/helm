@@ -18,12 +18,12 @@ it("5.3 Unknown is explicit rather than zero", async () => {
 it("5.3 typed missing-directory refusal remains visible next to an editable unchanged destination and creates nothing", async () => {
   const f = fixture(2, 18, async v => ({ ...v, interpretation: "Directory", resolved_destination: v.destination, refusal: v.destination.endsWith("missing/") ? "MissingDirectory" : null }));
   await f.open(); await f.edit("/out/missing/");
-  expect(f.host.textContent).toContain("directory does not exist");
+  expect(f.host.textContent).toContain("folder does not exist");
   expect(f.host.querySelector("input")?.disabled).toBe(false);
   expect(f.host.querySelector("input")?.value).toBe("/out/missing/");
   await f.gateway.transfers.confirm();
   expect(f.sent).toEqual([]);
   expect(f.gateway.transfers.state()).not.toBeNull();
   await f.edit("/out");
-  expect(f.host.textContent).not.toContain("directory does not exist");
+  expect(f.host.textContent).not.toContain("folder does not exist");
 });

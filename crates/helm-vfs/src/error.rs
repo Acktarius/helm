@@ -11,14 +11,14 @@ pub enum VfsError {
     PrivilegeRequired { path: String },
     #[error("Cannot undo {path}: the link changed or is the last name for the file.")]
     StaleLink { path: String },
-    #[error("verify_mismatch: staged bytes do not match the source for {path}")]
+    #[error("The copy does not match the original, so Helm did not keep it: {path}")]
     VerifyMismatch { path: String },
 
-    #[error("verify_unreadable: cannot read staged bytes for {path}: {message}")]
+    #[error("Helm could not read the copy back to check it: {path}: {message}")]
     VerifyUnreadable { path: String, message: String },
 
     /// A conditional replacement found that the original file changed or went away.
-    #[error("the source {path} changed or was removed before publication")]
+    #[error("The original changed or was removed in the meantime: {path}")]
     SourceChanged { path: String },
 
     /// Reading encrypted headers or members requires a password.
@@ -51,21 +51,21 @@ pub enum VfsError {
     /// The provider does not support this operation.
     ///
     /// Callers MUST treat this as a typed capability miss — never a panic.
-    #[error("unsupported VFS operation: {op}")]
+    #[error("This location does not support this operation ({op})")]
     Unsupported {
         /// Operation name (`"read"`, `"watch"`, …).
         op: &'static str,
     },
 
     /// The path does not exist in this provider.
-    #[error("path not found: {path}")]
+    #[error("File or folder not found: {path}")]
     NotFound {
         /// Display form of the missing path.
         path: String,
     },
 
     /// The OS or protocol explicitly denied access to this path.
-    #[error("access denied: {path}")]
+    #[error("Access denied: {path}")]
     AccessDenied {
         /// Display form of the path whose access was denied.
         path: String,
@@ -93,7 +93,7 @@ pub enum VfsError {
     ///
     /// Mirrors [`std::io::ErrorKind::AlreadyExists`] so a real-filesystem
     /// provider maps the OS error mechanically instead of by message text.
-    #[error("path already exists: {path}")]
+    #[error("This name already exists: {path}")]
     AlreadyExists {
         /// Display form of the existing path.
         path: String,
@@ -106,7 +106,7 @@ pub enum VfsError {
     /// the operation engine's answer is "retry recursively, or ask the user",
     /// which it cannot decide by matching error text. Mirrors
     /// [`std::io::ErrorKind::DirectoryNotEmpty`].
-    #[error("directory not empty: {path}")]
+    #[error("The folder is not empty: {path}")]
     DirectoryNotEmpty {
         /// Display form of the populated directory.
         path: String,
@@ -116,7 +116,7 @@ pub enum VfsError {
     /// `mkdir /notes.txt/sub`, or listing a file.
     ///
     /// Mirrors [`std::io::ErrorKind::NotADirectory`] (`ENOTDIR`).
-    #[error("not a directory: {path}")]
+    #[error("This is not a folder: {path}")]
     NotADirectory {
         /// Display form of the offending path.
         path: String,
@@ -129,14 +129,14 @@ pub enum VfsError {
     /// from [`Self::NotADirectory`] for the same reason `std` keeps them
     /// separate: "you named a file where a directory belongs" and "you named
     /// a directory where a file belongs" call for opposite remedies.
-    #[error("is a directory: {path}")]
+    #[error("This is a folder, not a file: {path}")]
     IsADirectory {
         /// Display form of the offending path.
         path: String,
     },
 
     /// A strict read refuses a symbolic link or link-type reparse point.
-    #[error("link refused: {path}")]
+    #[error("Helm does not follow this link: {path}")]
     LinkRefused {
         /// Logical display path of the refused node.
         path: String,
@@ -147,7 +147,7 @@ pub enum VfsError {
     PathTraversal { path: String },
 
     /// A strict read refuses a FIFO, socket, device or other non-regular node.
-    #[error("not a regular file: {path}")]
+    #[error("This is not an ordinary file: {path}")]
     NotRegularFile {
         /// Logical display path of the refused node.
         path: String,
@@ -170,7 +170,7 @@ pub enum VfsError {
     ///
     /// Mirrors [`std::io::ErrorKind::CrossesDevices`] (`EXDEV`). A provider
     /// with no notion of devices never produces it.
-    #[error("cannot rename across a boundary: {from} -> {to}")]
+    #[error("These are on different drives: {from} -> {to}")]
     CrossDevice {
         /// Display form of the source.
         from: String,
@@ -199,7 +199,7 @@ pub enum VfsError {
     /// exactly what `rename(2)` returns for the descendant case). Unlike
     /// [`Self::Other`] this is a *specified* outcome of a documented
     /// contract, so a caller may match on it.
-    #[error("invalid operation: {message}")]
+    #[error("Not possible: {message}")]
     InvalidInput {
         /// Human-readable description naming the paths involved.
         message: String,
@@ -242,7 +242,7 @@ pub enum VfsError {
 
     /// An entry exists in the tree or index, but its object payload is absent
     /// locally (for example in a partial Git clone) and Helm refuses to fetch it.
-    #[error("object unavailable locally: {path} ({reason})")]
+    #[error("Not available on this computer: {path} ({reason})")]
     Unavailable {
         /// Display form of the unavailable path.
         path: String,
@@ -260,7 +260,7 @@ pub enum VfsError {
     /// Underlying I/O failure that doesn't map to a more specific variant
     /// (e.g. an unclassified device failure). [`std::io::Error`] isn't
     /// `PartialEq`/`Eq`/`Clone`, so the message is captured as a string.
-    #[error("I/O error: {message}")]
+    #[error("{message}")]
     Io {
         /// Human-readable I/O failure description (includes the failing
         /// path when known).
@@ -268,7 +268,7 @@ pub enum VfsError {
     },
 
     /// [`crate::MountTable::resolve`] found no mount covering the path.
-    #[error("no mount covers path: {path}")]
+    #[error("Helm cannot open this location: {path}")]
     NoMount {
         /// Display form of the unresolvable path.
         path: String,

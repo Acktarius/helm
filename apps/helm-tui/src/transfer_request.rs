@@ -1606,24 +1606,22 @@ fn transfer_refusal(reason: TransferRefusal) -> &'static str {
         TransferRefusal::InvalidPath => {
             "Enter a full path, at most 1024 bytes, without control characters."
         }
-        TransferRefusal::Unavailable => "Source or destination location is unavailable.",
+        TransferRefusal::Unavailable => {
+            "Cannot reach the source or destination. Check the drive or network folder."
+        }
         TransferRefusal::MissingDirectory => {
-            "The destination directory does not exist. Choose an existing directory."
+            "The destination folder does not exist. Choose an existing folder."
         }
-        TransferRefusal::NotDirectory => "The destination must be a directory for these items.",
+        TransferRefusal::NotDirectory => "The destination must be a folder for these items.",
         TransferRefusal::UnsupportedDirectoryAlias => {
-            "This directory link cannot be used safely as a destination."
+            "Helm cannot safely use this folder link as a destination."
         }
-        TransferRefusal::ReadOnly => {
-            "The provider does not support the writes required for this transfer."
-        }
-        TransferRefusal::UnsupportedSource => "This source cannot be transferred by its provider.",
+        TransferRefusal::ReadOnly => "Helm cannot write to this destination.",
+        TransferRefusal::UnsupportedSource => "Helm cannot copy or move from this location.",
         TransferRefusal::SameSource => "The destination is the source itself. Choose another path.",
-        TransferRefusal::Descendant => {
-            "A directory cannot be transferred into itself or its children."
-        }
+        TransferRefusal::Descendant => "A folder cannot be copied or moved into itself.",
         TransferRefusal::IdentityUnavailable => {
-            "Cannot establish whether these directory locations share storage."
+            "Helm cannot tell whether these two folders are the same one."
         }
     }
 }

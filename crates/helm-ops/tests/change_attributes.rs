@@ -536,7 +536,7 @@ fn pre_mutation_change_attributes_refusal_preserves_prior_ready_undo_slot() {
                     .error
                     .to_string()
                     .to_lowercase()
-                    .contains("unsupported"),
+                    .contains("does not support"),
                 "expected unsupported failure reason, got {:?}",
                 failures.failures[0].error
             );

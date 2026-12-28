@@ -125,7 +125,7 @@ it("5.4 a fresh confirmation refusal stays open and editable with its typed reas
   const input = await f.open(); f.key(input, "Enter"); await flush();
   expect(f.host.querySelector("dialog")?.open).toBe(true);
   expect(input.disabled).toBe(false);
-  expect(f.host.textContent).toContain("directory does not exist");
+  expect(f.host.textContent).toContain("folder does not exist");
   expect(f.gateway.transfers.state()?.accepted).toBe(false);
 });
 
