@@ -1603,10 +1603,14 @@ reason. Some directory transfers between providers are refused when their
 storage identities cannot be compared safely.
 
 Use an absolute Helm path, or on Windows a drive-rooted path such as
-`C:\Work\report-copy.txt`. Relative paths, `~`, remote URI spellings such as
-`sftp://host/folder`, and Windows UNC spellings are not accepted in this field;
-environment variables are not expanded. Use the path of an already mounted
-location. Directory symlink destinations are refused rather than followed.
+`C:\Work\report-copy.txt` or a network folder (below). Relative paths, `~`, remote URI spellings such as
+`sftp://host/folder` are not accepted in this field; environment variables are
+not expanded. Use the path of an already mounted location. Directory symlink destinations are refused rather than followed.
+
+On Windows you can type a network folder such as `\\server\share\folder`,
+even when it is not open in Helm. Capital letters do not matter. Helm uses the
+sign-in Windows already has for that server. If the server refuses it or does not
+answer, Helm waits half a minute before it asks again.
 
 ### Favorites in the destination field
 
@@ -3326,3 +3330,9 @@ from repository or project folders (`.helm/`).
   `keymap.toml` (`user_command.run` with `args = { id = "<id>" }`), pinned
   toolbar buttons, or headlessly with `helm-cli user-commands list|validate|run
   <id> [--dry-run] [--confirm] [--json]`.
+
+## Which version do I have?
+
+The version stands at the bottom left of **Settings**. In a terminal, use
+`helm-cli --version` or `helm-tui --version`. Please name it when you
+[report a problem](https://github.com/izkac/helm/issues).

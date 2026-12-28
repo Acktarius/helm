@@ -1017,6 +1017,11 @@ fn a_network_folder_is_accepted_as_it_is_shown() {
     for (shown, resolved) in [
         (r"\\nas.example\Media", "/remote/smb/nas.example/Media"),
         (r"\\NAS.example\Media\", "/remote/smb/nas.example/Media"),
+        // Windows does not care about capital letters in a share name.
+        (
+            r"\\nas.example\mediA\Movies",
+            "/remote/smb/nas.example/Media/Movies",
+        ),
         (
             r"\\nas.example\Media\Movies\new.txt",
             "/remote/smb/nas.example/Media/Movies/new.txt",
@@ -1119,4 +1124,42 @@ fn transfer_validation_raw_source_names_do_not_turn_into_lossy_decoys() {
         Value::Null,
         "a different entry with the same display string is not the captured source"
     );
+}
+
+/// Set `HELM_TEST_SHARE` to a share, `\\server\share`. Only looks at it.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs a network share in HELM_TEST_SHARE"]
+fn a_real_share_is_a_destination_without_opening_it_first() {
+    let share = std::env::var("HELM_TEST_SHARE").expect("HELM_TEST_SHARE");
+    let temp = tempfile::tempdir().expect("fixture");
+    std::fs::write(temp.path().join("a.txt"), PAYLOAD).expect("payload");
+    let start = VPath::from_os_path(temp.path()).expect("path");
+    let mut ws =
+        Workspace::new(MountTable::platform_local(), start.clone(), start).expect("workspace");
+    while !ws
+        .column(PaneSide::Left)
+        .active()
+        .file()
+        .expect("file")
+        .session()
+        .is_complete()
+    {
+        std::thread::yield_now();
+    }
+    ws.select_all().expect("choose source");
+    let engine = helm_ops::Engine::new(ws.vfs_provider(), ws.job_event_sink());
+    ws.attach_engine(Arc::new(engine));
+    let d =
+        query(&mut ws, json!({"PrepareTransfer":{"operation":"Copy"}}))["TransferDraft"].clone();
+    for typed in [share.clone(), format!("{}\\", share.to_lowercase())] {
+        let checked = validate(&mut ws, &d["capture"], &typed);
+        assert_eq!(checked["refusal"], Value::Null, "{checked}");
+    }
+    let missing = validate(
+        &mut ws,
+        &d["capture"],
+        &format!("{share}-helm-no-such-share"),
+    );
+    assert_eq!(missing["refusal"], "Unavailable");
 }

@@ -1165,7 +1165,8 @@ impl PreparedTransferValidation {
         let destination = self
             .destination
             .take()
-            .or_else(|| parse_destination(&self.result.destination).ok());
+            .or_else(|| parse_destination(&self.result.destination).ok())
+            .map(|(path, trailing)| (share_route(&self.mounts, path), trailing));
         let mut reusable = false;
         if self.result.refusal.is_none() {
             if let Some(capture) = &self.capture {
@@ -1325,6 +1326,94 @@ fn parse_network_destination(unc: &str) -> Option<VPath> {
     let rest = parts.next().unwrap_or_default().to_owned();
     let path = super::folder_navigation::normalize_folder_components(base.clone(), rest).ok()?;
     path.segments().starts_with(&base).then_some(path)
+}
+
+/// The path that reaches a typed `\\host\share`: through the share as it was
+/// opened in Helm, whatever its letter case, or directly when it is not open.
+fn share_route(mounts: &MountedProvider, path: VPath) -> VPath {
+    const DEPTH: usize = 4; // remote, smb, host, share
+    let Some((share, rest)) = path.segments().split_at_checked(DEPTH) else {
+        return path;
+    };
+    if !VPath::from_segments(share.to_vec())
+        .display()
+        .starts_with("/remote/smb/")
+    {
+        return path;
+    }
+    let same = |a: &VPath| {
+        a.segments().len() == DEPTH
+            && a.segments()
+                .iter()
+                .zip(share)
+                .all(|(a, b)| a.as_os_str().eq_ignore_ascii_case(b.as_os_str()))
+    };
+    let smb = VPath::from_segments(share[..2].to_vec());
+    if let Some(open) = mounts.nested_mount_points(&smb).into_iter().find(same) {
+        return VPath::from_segments([open.segments(), rest].concat());
+    }
+    #[cfg(windows)]
+    {
+        let mut native =
+            std::path::PathBuf::from(format!(r"\\{}\{}\", share[2].display(), share[3].display()));
+        native.extend(rest.iter().map(VfsName::as_os_str));
+        if share_answers(&native, |root| std::fs::metadata(root).map(drop)) {
+            if let Ok(direct) = VPath::from_windows_unc(&native) {
+                return direct;
+            }
+        }
+    }
+    path
+}
+
+/// Whether the server of `path` may be asked. The destination is checked while
+/// it is typed, so after a refused sign-in or no answer the server is left
+/// alone for a while: many refused sign-ins in a row can lock an account.
+#[cfg(windows)]
+fn share_answers(
+    path: &std::path::Path,
+    ask: impl Fn(&std::ffi::OsStr) -> std::io::Result<()>,
+) -> bool {
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+    static REFUSED: Mutex<Vec<(std::ffi::OsString, Instant)>> = Mutex::new(Vec::new());
+    const WAIT: Duration = Duration::from_secs(30);
+    // Wrong password and its relatives, account trouble, no such computer.
+    const REFUSALS: [i32; 13] = [
+        53, 86, 1219, 1326, 1327, 1328, 1329, 1330, 1331, 1385, 1396, 1907, 1909,
+    ];
+
+    let Some(std::path::Component::Prefix(share)) = path.components().next() else {
+        return false;
+    };
+    let std::path::Prefix::UNC(host, _) = share.kind() else {
+        return false;
+    };
+    let mut refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+    refused.retain(|(_, at)| at.elapsed() < WAIT);
+    if refused.iter().any(|(known, _)| known == host) {
+        return false;
+    }
+    drop(refused);
+    let mut root = share.as_os_str().to_owned();
+    root.push(r"\");
+    match ask(&root) {
+        Ok(()) => true,
+        // Signed in, but not allowed to look at the top folder.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => true,
+        Err(error) => {
+            if error
+                .raw_os_error()
+                .is_some_and(|code| REFUSALS.contains(&code))
+            {
+                REFUSED
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((host.to_owned(), Instant::now()));
+            }
+            false
+        }
+    }
 }
 
 fn parent(path: &VPath) -> Option<VPath> {
@@ -1965,5 +2054,34 @@ mod speed_preset_tests {
             validation.speed_limit_presets,
             Some(speed_limit_presets_for_tier(StorageTier::Nvme))
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod share_answers_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::path::Path;
+
+    #[test]
+    fn a_server_that_refused_the_sign_in_is_not_asked_again_while_typing() {
+        let asked = Cell::new(0);
+        let answers = |path: &str, code: Option<i32>| {
+            share_answers(Path::new(path), |root| {
+                asked.set(asked.get() + 1);
+                assert!(root.to_string_lossy().ends_with('\\'));
+                code.map_or(Ok(()), |code| Err(std::io::Error::from_raw_os_error(code)))
+            })
+        };
+        assert!(answers(r"\\open.example\media\a", None));
+        // No such share, or no right to look at its top folder: keep asking.
+        assert!(!answers(r"\\open.example\med", Some(67)));
+        assert!(answers(r"\\open.example\media", Some(5)));
+        assert_eq!(asked.get(), 3);
+        assert!(!answers(r"\\closed.example\m", Some(1326)));
+        for typed in [r"\\closed.example\me", r"\\closed.example\media\a"] {
+            assert!(!answers(typed, Some(1326)));
+        }
+        assert_eq!(asked.get(), 4);
     }
 }
