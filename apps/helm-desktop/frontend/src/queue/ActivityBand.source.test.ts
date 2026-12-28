@@ -395,6 +395,13 @@ describe("closed band — state badge belongs to the compact rows only (task 8.4
     expect(styles).toMatch(/\.activity-row__title-state--inline\s*\{[^}]*flex-direction:\s*row;/s);
   });
 
+  it("cuts a long failure reason off instead of drawing it over the track", () => {
+    expect(styles).toMatch(/\.activity-row__state\s*\{[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;/s);
+    expect(styles).toMatch(/\.activity-row__state--badge\s*\{[^}]*flex:\s*0 1 auto;[^}]*max-width:/s);
+    // The whole reason stays one hover away.
+    expect(component.match(/title=\{presentation\(\)\?\.headline\}/g)).toHaveLength(2);
+  });
+
   it("sizes single mode's title and state as distinct type steps", () => {
     expect(styles).toMatch(/\.activity-row--single \.activity-row__title\s*\{[^}]*font-size:\s*var\(--text-base\)/s);
     expect(styles).toMatch(/\.activity-row--single \.activity-row__state\s*\{[^}]*font-size:\s*var\(--text-xs\)/s);

@@ -554,6 +554,7 @@ function SingleRow(props: {
                   "activity-row__state--attention": isAttentionState(currentJob()),
                   "activity-row__state--waiting": presentation()?.waiting != null,
                 }}
+                title={presentation()?.headline}
               >
                 {presentation()?.headline}
               </span>
@@ -631,6 +632,7 @@ function CompactRow(props: {
                 "activity-row__state--attention": isAttentionState(currentJob()),
                 "activity-row__state--waiting": presentation()?.waiting != null,
               }}
+              title={presentation()?.headline}
             >
               {presentation()?.headline}
             </span>
