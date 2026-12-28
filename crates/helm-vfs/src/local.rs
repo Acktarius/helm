@@ -415,6 +415,15 @@ struct RootIdentity {
     mode: u32,
 }
 
+#[cfg(windows)]
+impl RootIdentity {
+    /// `false` when the volume could not tell this folder from another one.
+    /// Nothing may be proved against such a root.
+    fn is_proved(self) -> bool {
+        self.inode != 0
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StrongPathGeometry {
     Stable,
@@ -720,10 +729,31 @@ fn windows_volume_is_ntfs(volume_serial: u64, handle: &fs::File) -> bool {
 }
 
 #[cfg(windows)]
-fn windows_root_identity(path: &Path, follow: bool) -> Option<RootIdentity> {
-    crate::local_undo::node_identity(path, follow).map(|(device, inode, mode)| RootIdentity {
-        device,
-        inode,
+fn windows_root_identity(path: &Path, follow: bool) -> io::Result<RootIdentity> {
+    handle_root_identity(&helm_platform::fs_no_follow::open_node(path, follow)?)
+}
+
+/// The identity of a root from its open handle.
+///
+/// Some network servers, FAT, exFAT and ReFS give no file ID that Helm can use.
+/// Only Undo needs one, so such a root gets a zero ID, which no real one has:
+/// see [`RootIdentity::is_proved`]. Its held handle still pins the folder.
+#[cfg(windows)]
+fn handle_root_identity(handle: &fs::File) -> io::Result<RootIdentity> {
+    use std::os::windows::fs::MetadataExt;
+
+    if let Some((device, inode, mode)) = crate::local_undo::handle_identity(handle) {
+        return Ok(RootIdentity {
+            device,
+            inode,
+            mode,
+        });
+    }
+    let mode = handle.metadata()?.file_attributes()
+        & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT);
+    Ok(RootIdentity {
+        device: 0,
+        inode: 0,
         mode,
     })
 }
@@ -822,12 +852,7 @@ impl BoundRoot {
             let cannot_bind = |err: io::Error| VfsError::Io {
                 message: format!("cannot bind local provider root {}: {err}", root.display()),
             };
-            let accepted_entry = windows_root_identity(root, false).ok_or_else(|| {
-                cannot_bind(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "the root has no stable identity",
-                ))
-            })?;
+            let accepted_entry = windows_root_identity(root, false).map_err(cannot_bind)?;
             // FILE_SHARE_READ | FILE_SHARE_WRITE, deliberately not
             // FILE_SHARE_DELETE; FILE_FLAG_BACKUP_SEMANTICS opens a directory.
             let handle = fs::OpenOptions::new()
@@ -836,24 +861,13 @@ impl BoundRoot {
                 .custom_flags(0x0200_0000)
                 .open(root)
                 .map_err(cannot_bind)?;
-            let accepted = crate::local_undo::handle_identity(&handle)
-                .map(|(device, inode, mode)| RootIdentity {
-                    device,
-                    inode,
-                    mode,
-                })
-                .ok_or_else(|| {
-                    cannot_bind(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "the root has no stable identity",
-                    ))
-                })?;
+            let accepted = handle_root_identity(&handle).map_err(cannot_bind)?;
             if accepted.mode & 0x10 == 0 {
                 return Err(VfsError::NotADirectory {
                     path: root.display().to_string(),
                 });
             }
-            let ntfs = windows_volume_is_ntfs(accepted.device, &handle);
+            let ntfs = accepted.is_proved() && windows_volume_is_ntfs(accepted.device, &handle);
             Ok(Self {
                 sync_prefix: None,
                 _handle: Some(handle),
@@ -917,7 +931,7 @@ impl BoundRoot {
             if self.is_drive_root {
                 return Ok(());
             }
-            let current_entry = windows_root_identity(&self.textual_root, false);
+            let current_entry = windows_root_identity(&self.textual_root, false).ok();
             let entry_matches = current_entry == Some(self.accepted_entry);
             // When the accepted root is a plain (non-reparse) directory,
             // `accepted_entry == accepted_directory` and matching the no-follow
@@ -928,7 +942,8 @@ impl BoundRoot {
             {
                 true
             } else {
-                windows_root_identity(&self.textual_root, true) == Some(self.accepted_directory)
+                windows_root_identity(&self.textual_root, true).ok()
+                    == Some(self.accepted_directory)
             };
             if !entry_matches || !dir_matches {
                 return Err(VfsError::InvalidInput {

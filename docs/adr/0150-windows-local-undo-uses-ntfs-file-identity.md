@@ -81,3 +81,11 @@ mutation proof`. ADR-0084 forbids arming Undo from size or time alone.
 - The Linux bounded recovery scan is ported without symlink roots: on Windows
   it walks only the bound root's volume and never follows reparse points.
 - ReFS, FAT/exFAT and network shares keep Undo unavailable.
+
+## Amendment (2026-12-28)
+
+A root that reports no usable file ID (some network servers, FAT/exFAT, ReFS) is
+still bound: it gets an unproved identity, is held open like any other root, and is
+never treated as NTFS. Copy, move, rename, delete and new folder work there; only
+Undo stays unavailable. Before this, binding refused such a root, so every write to
+it failed with "the root has no stable identity".

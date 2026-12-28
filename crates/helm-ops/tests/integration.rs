@@ -38,6 +38,7 @@ mod journal;
 mod journal_batch;
 mod journal_compaction;
 mod large_file_probe;
+mod location_without_file_ids;
 mod managed_undo;
 mod moved_sources;
 mod multi_rename;

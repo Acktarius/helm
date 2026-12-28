@@ -4,6 +4,63 @@ use std::fs::{self, File, Metadata};
 use std::io;
 use std::path::Path;
 
+/// The one place that asks a volume for the ID of an open file. Some network
+/// servers, FAT and exFAT do not answer it.
+#[cfg(windows)]
+fn file_id_info(file: &File) -> io::Result<windows::Win32::Storage::FileSystem::FILE_ID_INFO> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+    };
+
+    #[cfg(debug_assertions)]
+    if no_file_ids::covers(file) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let mut id = FILE_ID_INFO::default();
+    // SAFETY: `file` owns a live handle; `id` matches `FileIdInfo`.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileIdInfo,
+            std::ptr::from_mut(&mut id).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    }
+    .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
+    Ok(id)
+}
+
+/// Makes one test folder behave like a server that reports no file IDs. It is
+/// kept by path, so it holds on every thread and no other test notices.
+#[cfg(all(windows, debug_assertions))]
+pub mod no_file_ids {
+    use std::path::{Path, PathBuf};
+    use std::sync::RwLock;
+
+    static FOLDERS: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
+
+    /// Stop reporting file IDs for `folder` and everything in it.
+    pub fn pretend_for_test(folder: &Path) -> std::io::Result<()> {
+        let folder = folder.canonicalize()?;
+        FOLDERS
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(folder);
+        Ok(())
+    }
+
+    pub(super) fn covers(file: &std::fs::File) -> bool {
+        let folders = FOLDERS
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !folders.is_empty()
+            && crate::rename_no_replace::final_windows_directory_path(file)
+                .is_ok_and(|path| folders.iter().any(|folder| path.starts_with(folder)))
+    }
+}
+
 /// A rename-stable identity for one explicitly observed Windows node.
 /// Attribute access and no-follow flags keep this usable for files, folders
 /// and links without reading contents. Listing enumeration does not call it.
@@ -20,32 +77,17 @@ pub fn entry_identity_in_place(path: &Path) -> io::Result<([u64; 4], bool)> {
 
 #[cfg(windows)]
 fn identify(path: &Path) -> io::Result<(File, [u64; 4])> {
-    use std::os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
-    };
-    use windows::Win32::Foundation::HANDLE;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows::Win32::Storage::FileSystem::{
-        FileIdInfo, GetFileInformationByHandleEx, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
     let file = fs::OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES.0)
         .share_mode(FILE_SHARE_DELETE.0 | FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(path)?;
-    let mut info = FILE_ID_INFO::default();
-    // SAFETY: file owns a live handle; the output buffer matches FileIdInfo.
-    unsafe {
-        GetFileInformationByHandleEx(
-            HANDLE(file.as_raw_handle()),
-            FileIdInfo,
-            std::ptr::from_mut(&mut info).cast(),
-            std::mem::size_of::<FILE_ID_INFO>() as u32,
-        )
-    }
-    .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
+    let info = file_id_info(&file)?;
     let birth = file.metadata()?.creation_time();
     if birth == 0 || info.FileId.Identifier.iter().all(|byte| *byte == 0) {
         return Err(io::Error::new(
@@ -75,9 +117,9 @@ pub fn open_for_rename(path: &Path) -> io::Result<(File, u32, Option<[u64; 4]>)>
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
-        FileBasicInfo, FileIdInfo, GetFileInformationByHandleEx, DELETE, FILE_BASIC_INFO,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FileBasicInfo, GetFileInformationByHandleEx, DELETE, FILE_BASIC_INFO,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
     let file = fs::OpenOptions::new()
@@ -98,33 +140,22 @@ pub fn open_for_rename(path: &Path) -> io::Result<(File, u32, Option<[u64; 4]>)>
     }
     .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
 
-    let mut info = FILE_ID_INFO::default();
-    // SAFETY: `file` owns a live handle; `info` matches `FileIdInfo`.
-    let id_ok = unsafe {
-        GetFileInformationByHandleEx(
-            HANDLE(file.as_raw_handle()),
-            FileIdInfo,
-            std::ptr::from_mut(&mut info).cast(),
-            std::mem::size_of::<FILE_ID_INFO>() as u32,
-        )
-    }
-    .is_ok();
-
     let birth = u64::try_from(basic.CreationTime).unwrap_or(0);
-    let identity = if id_ok && birth != 0 && !info.FileId.Identifier.iter().all(|byte| *byte == 0) {
-        let mut low = [0; 8];
-        low.copy_from_slice(&info.FileId.Identifier[..8]);
-        let mut high = [0; 8];
-        high.copy_from_slice(&info.FileId.Identifier[8..]);
-        Some([
-            info.VolumeSerialNumber,
-            u64::from_le_bytes(low),
-            u64::from_le_bytes(high),
-            birth,
-        ])
-    } else {
-        None
-    };
+    let identity = file_id_info(&file)
+        .ok()
+        .filter(|info| birth != 0 && info.FileId.Identifier.iter().any(|byte| *byte != 0))
+        .map(|info| {
+            let mut low = [0; 8];
+            low.copy_from_slice(&info.FileId.Identifier[..8]);
+            let mut high = [0; 8];
+            high.copy_from_slice(&info.FileId.Identifier[8..]);
+            [
+                info.VolumeSerialNumber,
+                u64::from_le_bytes(low),
+                u64::from_le_bytes(high),
+                birth,
+            ]
+        });
 
     Ok((file, basic.FileAttributes, identity))
 }
@@ -252,23 +283,7 @@ pub(crate) fn query_all(
 /// (all zero) is refused as unsupported rather than given a fake identity.
 #[cfg(windows)]
 pub fn node_info(file: &File) -> io::Result<NodeInfo> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{
-        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
-    };
-
-    let mut id = FILE_ID_INFO::default();
-    // SAFETY: file owns a live handle, and the buffer matches `FileIdInfo`.
-    unsafe {
-        GetFileInformationByHandleEx(
-            HANDLE(file.as_raw_handle()),
-            FileIdInfo,
-            std::ptr::from_mut(&mut id).cast(),
-            std::mem::size_of::<FILE_ID_INFO>() as u32,
-        )
-    }
-    .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
+    let id = file_id_info(file)?;
     let all = query_all(file)?;
     let (basic, standard) = (all.BasicInformation, all.StandardInformation);
     let file_id = u128::from_le_bytes(id.FileId.Identifier);
@@ -297,8 +312,7 @@ pub fn node_identity(file: &File) -> io::Result<(u64, u128, u32)> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
-        FileBasicInfo, FileIdInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO, FILE_ID_INFO,
-        FILE_INFO_BY_HANDLE_CLASS,
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO, FILE_INFO_BY_HANDLE_CLASS,
     };
 
     fn query<T: Default>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
@@ -316,7 +330,7 @@ pub fn node_identity(file: &File) -> io::Result<(u64, u128, u32)> {
         Ok(info)
     }
 
-    let id: FILE_ID_INFO = query(file, FileIdInfo)?;
+    let id = file_id_info(file)?;
     let basic: FILE_BASIC_INFO = query(file, FileBasicInfo)?;
     let file_id = u128::from_le_bytes(id.FileId.Identifier);
     if file_id == 0 {
@@ -332,23 +346,7 @@ pub fn node_identity(file: &File) -> io::Result<(u64, u128, u32)> {
 /// a single `GetFileInformationByHandleEx(FileIdInfo)` call.
 #[cfg(windows)]
 pub fn file_id_only(file: &File) -> io::Result<(u64, u128)> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{
-        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
-    };
-
-    let mut id = FILE_ID_INFO::default();
-    // SAFETY: `file` owns a live handle; `id` matches `FileIdInfo`.
-    unsafe {
-        GetFileInformationByHandleEx(
-            HANDLE(file.as_raw_handle()),
-            FileIdInfo,
-            std::ptr::from_mut(&mut id).cast(),
-            std::mem::size_of::<FILE_ID_INFO>() as u32,
-        )
-    }
-    .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))?;
+    let id = file_id_info(file)?;
     let file_id = u128::from_le_bytes(id.FileId.Identifier);
     if file_id == 0 {
         return Err(io::Error::new(
