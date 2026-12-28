@@ -161,7 +161,17 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: Helm ${{ github.ref_name }}
           releaseBody: |
-            **Helm is a fast, careful two-pane file manager with undo, Git and full keyboard control.** This is its first public version. See the [front page](${{ github.server_url }}/${{ github.repository }}#readme) for pictures and a comparison.
+            **Helm is a fast, careful two-pane file manager with undo, Git and full keyboard control.** See the [front page](${{ github.server_url }}/${{ github.repository }}#readme) for pictures and a comparison.
+
+            ### What's new in 0.9.1
+
+            - **Network folders work with more servers.** Copy, move and folder sync no longer stop on servers that do not identify their files the usual Windows way.
+            - **Folder sync accepts `\\server\share` folders.** It still checks every file before it replaces or deletes it.
+            - **Type a network address as the destination.** `\\server\share` works even when it is not open in Helm, and capital letters do not matter.
+            - **Network folders show their free space.**
+            - **Clearer error messages**, with what to do next when Helm cannot retry.
+            - **The version is easy to find:** at the bottom left of Settings, or with `helm-cli --version`.
+            - Long errors no longer run over the progress bar in the queue.
 
             ### Which file do I need?
 
@@ -179,7 +189,7 @@ jobs:
 
             ### Good to know
 
-            - Undo works on local drives. It is not available on many network folders and USB sticks. Helm still copies, moves and deletes there.
+            - Undo works on local drives. It is not available on many network folders and USB sticks. Helm still copies, moves and deletes there, so check a folder sync before you approve it.
             - Found a problem? [Tell us](${{ github.server_url }}/${{ github.repository }}/issues).
 
             Helm is free under the [GPLv3 only](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/LICENSE). [Download the source for this release](${{ github.server_url }}/${{ github.repository }}/archive/refs/tags/${{ github.ref_name }}.zip).

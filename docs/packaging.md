@@ -192,7 +192,7 @@ first. Call a system a preview where its checks have not been run.
 
 1. Confirm green full-profile soak on reference hardware per
    [soak.md](soak.md) (human process gate — packaging CI does not replace it).
-2. Push a version tag matching `v*.*.*` (from the intended commit on `master`).
+2. Update "What's new" in the `releaseBody` of `release.yml`, then push a version tag matching `v*.*.*` (from the intended commit on `master`).
 3. Wait for `release.yml` to finish; open the **draft** GitHub Release.
 4. Use only the files this workflow attached, never a local build (see
    [Local build](#local-build)). Verify installer artifacts for each OS; note whether builds are still

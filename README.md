@@ -155,7 +155,7 @@ not run those plugins. [Coming from Total Commander?](docs/tc-migration.md)
 
 ## Download
 
-The first public version is **0.9.0**.
+Helm is new: versions start at **0.9** and become 1.0 once it has proven itself.
 
 | System | Status | File |
 | --- | --- | --- |
