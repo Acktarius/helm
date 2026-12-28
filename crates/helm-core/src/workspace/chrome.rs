@@ -159,12 +159,15 @@ impl Workspace {
         match base_kind {
             VfsProviderKind::Local => {
                 let mut all = self.cached_drive_locations();
-                all.extend(
-                    self.remote_locations
-                        .values()
-                        .filter(|loc| loc.smb_identity.is_some())
-                        .cloned(),
-                );
+                all.extend(self.remote_locations.values().filter_map(|location| {
+                    let share = location.smb_identity.as_ref()?;
+                    let space = self.drives.share_capacity(share);
+                    Some(crate::Location {
+                        total_bytes: space.map(|(total, _)| total),
+                        available_bytes: space.map(|(_, available)| available),
+                        ..location.clone()
+                    })
+                }));
                 all
             }
             VfsProviderKind::Sftp => self.remote_locations.values().cloned().collect(),

@@ -612,7 +612,10 @@ impl Workspace {
             self.unmount_archive(&archive);
         }
         if target.is_none() {
-            self.remote_locations.remove(id);
+            let closed = self.remote_locations.remove(id);
+            if let Some(share) = closed.and_then(|location| location.smb_identity) {
+                self.drives.forget_share(&share);
+            }
             self.remote_route_identities.remove(id);
             self.mounts.unmount(&root);
         }

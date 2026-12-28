@@ -121,3 +121,55 @@ fn human_drive_label_reaches_pane_provider_identity_unchanged() {
     assert_eq!(identity.kind, ApiProviderKind::Network);
     assert_eq!(identity.label, drive.label);
 }
+
+#[test]
+fn a_share_opened_without_a_drive_letter_reports_its_space() {
+    let mut share = Location::smb_unc("nas.example", "Media").expect("location");
+    let at = path("/remote/smb/nas.example/Media/Movies");
+    let seen = |share: &Location| {
+        provider_identity(VfsProviderKind::Local, &at, std::slice::from_ref(share)).capacity
+    };
+    assert_eq!(seen(&share), None);
+    (share.total_bytes, share.available_bytes) = (Some(10), Some(4));
+    let capacity = seen(&share).expect("known space");
+    assert_eq!((capacity.total_bytes, capacity.available_bytes), (10, 4));
+}
+
+/// From the server's answer to what the pane shows.
+#[test]
+fn a_pane_on_a_share_shows_its_space_once_the_server_answered() {
+    struct Server;
+    impl helm_platform::drives::DriveProbe for Server {
+        fn probe(&self) -> helm_platform::drives::DriveSnapshot {
+            helm_platform::drives::DriveSnapshot::default()
+        }
+        fn probe_local_capacity(&self, _: &std::path::Path) -> Option<(u64, u64)> {
+            Some((10, 4))
+        }
+    }
+    let provider = || {
+        let fixture = helm_testkit::FakeVfs::builder().dir("/Movies").build();
+        std::sync::Arc::new(fixture.with_kind(VfsProviderKind::Local))
+    };
+    let mut mounts = helm_vfs::MountTable::new();
+    mounts.mount(path("/"), provider());
+    let drives = helm_platform::drives::DriveCache::new(Box::new(Server));
+    let mut ws =
+        helm_core::Workspace::new_with_drives(mounts, path("/"), path("/"), drives.clone())
+            .expect("workspace");
+    let share = Location::smb_unc("nas.example", "Media").expect("location");
+    ws.register_remote(share, provider()).expect("open share");
+    ws.navigate(
+        helm_api::PaneSide::Left,
+        path("/remote/smb/nas.example/Media/Movies"),
+    )
+    .expect("navigate");
+    let tab = ws.column(helm_api::PaneSide::Left).active().id();
+    let shown = || ws.pane_chrome(tab).expect("chrome").capacity;
+    assert_eq!(shown(), None);
+    while !drives.refresh_share_capacity() {
+        std::thread::yield_now();
+    }
+    let space = shown().expect("the server answered");
+    assert_eq!((space.total_bytes, space.available_bytes), (10, 4));
+}

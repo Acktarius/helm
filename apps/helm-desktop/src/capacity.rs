@@ -41,14 +41,17 @@ pub async fn hydrate_pane_capacity(state: State<'_, ShellState>) -> Result<(), S
     hydrate_cache(&state).await
 }
 
-/// Refresh cached free/total bytes for local volumes only without touching
-/// network mounts. Returns `true` when at least one volume changed.
+/// Refresh cached free/total bytes for local volumes, and start asking open
+/// network shares without waiting for them. Returns `true` when at least one
+/// volume or share changed.
 #[tauri::command]
 pub async fn refresh_pane_capacity(state: State<'_, ShellState>) -> Result<bool, String> {
     let drives = state.drive_cache();
-    tauri::async_runtime::spawn_blocking(move || drives.refresh_local_capacity())
-        .await
-        .map_err(|err| format!("pane capacity refresh worker failed: {err}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        drives.refresh_local_capacity() | drives.refresh_share_capacity()
+    })
+    .await
+    .map_err(|err| format!("pane capacity refresh worker failed: {err}"))
 }
 
 #[cfg(test)]

@@ -214,6 +214,16 @@ struct DriveCacheInner {
     probe_lock: Mutex<()>,
     cached: Mutex<Option<DriveSnapshot>>,
     storage_tiers: Mutex<HashMap<PathBuf, StorageTier>>,
+    shares: Mutex<Shares>,
+}
+
+/// Network shares opened without a drive letter. Their space is asked on a
+/// thread of its own: a server that does not answer must not hold up a pane.
+#[derive(Default)]
+struct Shares {
+    space: HashMap<(String, String), Option<(u64, u64)>>,
+    asking: bool,
+    changed: bool,
 }
 
 impl DriveCache {
@@ -226,8 +236,65 @@ impl DriveCache {
                 probe_lock: Mutex::new(()),
                 cached: Mutex::new(None),
                 storage_tiers: Mutex::new(HashMap::new()),
+                shares: Mutex::default(),
             }),
         }
+    }
+
+    fn shares(&self) -> std::sync::MutexGuard<'_, Shares> {
+        self.inner
+            .shares
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The last known `(total_bytes, available_bytes)` of a share. Never waits
+    /// for the server: the first call only starts asking.
+    pub fn share_capacity(&self, share: &SmbIdentity) -> Option<(u64, u64)> {
+        let key = (share.host.clone(), share.share.clone());
+        if let Some(known) = self.shares().space.get(&key) {
+            return *known;
+        }
+        self.shares().space.insert(key, None);
+        self.refresh_share_capacity();
+        None
+    }
+
+    /// Ask every share seen by [`Self::share_capacity`] again, in the
+    /// background. Returns `true` when an answer since the last call differed.
+    pub fn refresh_share_capacity(&self) -> bool {
+        let mut shares = self.shares();
+        let changed = std::mem::take(&mut shares.changed);
+        if shares.asking || shares.space.is_empty() {
+            return changed;
+        }
+        shares.asking = true;
+        let keys: Vec<_> = shares.space.keys().cloned().collect();
+        drop(shares);
+        let cache = self.clone();
+        std::thread::spawn(move || {
+            for key in keys {
+                let root = PathBuf::from(format!(r"\\{}\{}", key.0, key.1));
+                let space = cache.inner.probe.probe_local_capacity(&root);
+                let mut shares = cache.shares();
+                // A share closed in the meantime stays forgotten.
+                if let Some(known) = shares.space.get_mut(&key) {
+                    if *known != space {
+                        *known = space;
+                        shares.changed = true;
+                    }
+                }
+            }
+            cache.shares().asking = false;
+        });
+        changed
+    }
+
+    /// Stop asking about a share that was closed.
+    pub fn forget_share(&self, share: &SmbIdentity) {
+        self.shares()
+            .space
+            .remove(&(share.host.clone(), share.share.clone()));
     }
 
     /// A cache wired to the OS-native [`DriveProbe`] for this target.
@@ -2895,6 +2962,38 @@ mod smb_identity_regressions {
             identity,
             &SmbIdentity::new("nas.local", "Team Files").expect("fixture identity")
         );
+    }
+
+    #[test]
+    fn the_space_of_a_share_arrives_without_waiting_for_the_server() {
+        struct SlowServer(Mutex<std::sync::mpsc::Receiver<u64>>);
+        impl DriveProbe for SlowServer {
+            fn probe(&self) -> DriveSnapshot {
+                DriveSnapshot::default()
+            }
+            fn probe_local_capacity(&self, root: &Path) -> Option<(u64, u64)> {
+                assert_eq!(root, Path::new(r"\\nas.example\Media"));
+                Some((100, self.0.lock().ok()?.recv().ok()?))
+            }
+        }
+        let (answer, server) = std::sync::mpsc::channel();
+        let cache = DriveCache::new(Box::new(SlowServer(Mutex::new(server))));
+        let share = SmbIdentity::new("nas.example", "Media").expect("identity");
+        let arrives = |free: u64| {
+            answer.send(free).expect("server");
+            while !cache.refresh_share_capacity() {
+                std::thread::yield_now();
+            }
+            assert_eq!(cache.share_capacity(&share), Some((100, free)));
+        };
+        // The server has not answered yet, and nothing waits for it.
+        assert_eq!(cache.share_capacity(&share), None);
+        assert!(!cache.refresh_share_capacity());
+        arrives(40);
+        arrives(30);
+        cache.forget_share(&share);
+        assert!(cache.shares().space.is_empty());
+        drop(answer);
     }
 
     #[test]

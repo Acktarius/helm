@@ -77,7 +77,13 @@ fn local_identity(path: &VPath, locations: &[Location]) -> ProviderIdentity {
     });
 
     let Some(location) = matching else {
-        return fallback(ApiProviderKind::Local, "Local");
+        // A share opened without a drive letter is a Remote location.
+        let share =
+            longest_prefix_location(locations, path, |location| location.smb_identity.is_some());
+        return ProviderIdentity {
+            capacity: share.and_then(capacity),
+            ..fallback(ApiProviderKind::Local, "Local")
+        };
     };
 
     let kind = match location.kind {
@@ -91,14 +97,15 @@ fn local_identity(path: &VPath, locations: &[Location]) -> ProviderIdentity {
     ProviderIdentity {
         kind,
         label: location.label.clone(),
-        capacity: match (location.total_bytes, location.available_bytes) {
-            (Some(total_bytes), Some(available_bytes)) => Some(PaneCapacity {
-                total_bytes,
-                available_bytes,
-            }),
-            _ => None,
-        },
+        capacity: capacity(location),
     }
+}
+
+fn capacity(location: &Location) -> Option<PaneCapacity> {
+    Some(PaneCapacity {
+        total_bytes: location.total_bytes?,
+        available_bytes: location.available_bytes?,
+    })
 }
 
 fn fallback(kind: ApiProviderKind, label: &str) -> ProviderIdentity {
