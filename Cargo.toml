@@ -31,11 +31,11 @@ schemars = { version = "0.8.22", features = ["derive"] }
 insta = "1.42.2"
 # Find power-search: regex name patterns (matches Cargo.lock's transitive 1.13.1).
 regex = "1.13"
-# SFTP VFS (russh-sftp 2.1.2 / tokio 1.52.1: published ≥90 days as of 2026-08-01).
+# SFTP VFS (russh-sftp 3.0.1 / tokio 1.52.1: published ≥90 days as of 2026-12-28).
 # russh is newer than that on purpose: 0.67.1 is the first release without a known
 # client or server advisory (RUSTSEC-2026-0154, -0492 to -0494 and later fixes).
 russh = "=0.67.1"
-russh-sftp = "=2.1.2"
+russh-sftp = "=3.0.1"
 tokio = { version = "=1.52.1", default-features = false, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
 rand = { version = "0.10", features = ["thread_rng"] }
 blake3 = "1.8"

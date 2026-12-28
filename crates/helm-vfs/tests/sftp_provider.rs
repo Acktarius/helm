@@ -1053,6 +1053,75 @@ fn sftp_mid_write_disconnect_resumes_staging_and_publishes_full_content() {
     );
 }
 
+/// Bytes the server never confirmed must be sent again, even when the
+/// connection drops after the last write and only `finish` can notice.
+#[test]
+fn sftp_disconnect_before_finish_resends_unconfirmed_bytes() {
+    let bytes: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    let server = FixtureServer::start(&[]);
+    let provider = server.connect_provider();
+    let mut handle = provider
+        .write(&vp("/late-drop.bin"), WriteOptions::default())
+        .expect("write open");
+    {
+        // No write is answered or stored before the connection is gone.
+        let _held = server.hold_writes();
+        handle.write_all(&bytes).expect("send without an answer");
+        server.disconnect_clients();
+    }
+
+    handle.finish().expect("finish must resend and publish");
+
+    let got = std::fs::read(server.root_path().join("late-drop.bin")).expect("published file");
+    assert!(got == bytes, "published file differs from what was written");
+}
+
+/// Uploads do not wait for an answer to each chunk.
+#[test]
+fn sftp_write_sends_more_before_the_first_answer() {
+    let bytes = vec![7u8; 256 * 1024];
+    let server = FixtureServer::start(&[]);
+    let provider = server.connect_provider();
+    let mut handle = provider
+        .write(&vp("/ahead.bin"), WriteOptions::default())
+        .expect("write open");
+    {
+        let _held = server.hold_writes();
+        handle
+            .write_all(&bytes)
+            .expect("256 KiB must be accepted while the server answers nothing");
+    }
+    handle.finish().expect("finish");
+    let got = std::fs::read(server.root_path().join("ahead.bin")).expect("published file");
+    assert!(got == bytes, "published file differs from what was written");
+}
+
+/// Downloads ask for the next parts before the current one is used up.
+#[test]
+fn sftp_read_asks_ahead() {
+    let server = FixtureServer::start(&[]);
+    std::fs::write(server.root_path().join("big.bin"), vec![7u8; 4 << 20]).expect("seed");
+    let provider = server.connect_provider();
+    let mut reader = provider.read(&vp("/big.bin")).expect("read open");
+    let mut buf = vec![0u8; 64 * 1024];
+    // The first answer tells how much the server sends at once; the read after
+    // it is used up starts asking ahead.
+    let mut taken = 0;
+    while server.reads_received() < 2 {
+        taken += reader.read(&mut buf).expect("read");
+        assert!(taken < 1 << 20, "no second request after {taken} bytes");
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while server.reads_received() < 4 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "only {} reads asked for after {taken} bytes",
+            server.reads_received()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// Task 2.2: mid-read disconnect resumes from offset N.
 ///
 /// Seed fixture with known halves; read first half; force disconnect; continue

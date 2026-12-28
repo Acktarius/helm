@@ -225,3 +225,4 @@ Canonical index of ADRs for this project. See [decisions.md](../decisions.md) fo
 | [0219](0219-never-download-cloud-files-unasked.md) | Never download online-only cloud files unasked | Accepted | 2026-12-26 |
 | [0220](0220-windows-file-icons-by-default.md) | Start new Windows profiles with the system's file icons | Accepted | 2026-12-26 |
 | [0221](0221-no-static-linux-tui-download.md) | No separate static Linux download of helm-tui | Accepted | 2026-12-27 |
+| [0222](0222-sftp-sends-ahead-and-keeps-unconfirmed-bytes.md) | SFTP sends ahead and keeps what is not confirmed yet | Accepted | 2026-12-28 |

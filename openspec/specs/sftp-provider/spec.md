@@ -51,17 +51,30 @@ only.
   typed error) without panicking
 
 ### Requirement: Transparent reconnect resumes read and write from offset
-`SftpProvider` read and write handles MUST track the byte offset transferred.
+`SftpProvider` read handles MUST track the byte offset returned to the caller, and
+write handles the byte offset the server has confirmed. A write handle MAY send
+more before the server answers, and MUST keep the unconfirmed bytes (at most
+8 MiB plus one chunk) until they are confirmed.
 When a chunk I/O fails with a reconnectable disconnect, the provider MUST
 reconnect via the shared connection handle, reopen the remote file (for writes:
-the existing staging path), seek to the tracked offset, and continue the
-transfer without requiring Engine API changes. After successful reconnect and
+the existing staging path), seek to the tracked offset, send any unconfirmed bytes
+again, and continue the transfer without requiring Engine API changes. A write
+MUST NOT be published, or read back for checking, before the server has confirmed
+every byte. After successful reconnect and
 resume, the completed write MUST still honour atomic publish (staging rename on
 finish). `watch` MUST remain unsupported.
 
 #### Scenario: Mid-write disconnect resumes staging
-- **WHEN** a write handle has already written N bytes to staging and the session drops before finish
-- **THEN** a subsequent successful write path reconnects, resumes at offset N on the same staging file, and finish publishes the full content at the destination
+- **WHEN** a write handle has sent bytes to staging, the server has confirmed the first N of them, and the session drops before finish
+- **THEN** a subsequent successful write path reconnects, resumes at offset N on the same staging file with the unconfirmed bytes, and finish publishes the full content at the destination
+
+#### Scenario: Several requests are under way at once
+- **WHEN** a large file is read or written over a healthy session
+- **THEN** the provider asks for or sends further parts before the first answer arrives
+
+#### Scenario: A link too slow for several requests
+- **WHEN** a session has to be replaced although its link is still up
+- **THEN** the next session keeps fewer requests under way, so each answer can arrive in time
 
 #### Scenario: Mid-read disconnect resumes
 - **WHEN** a read handle has already returned N bytes and the session drops

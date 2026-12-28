@@ -557,6 +557,12 @@ pub struct SftpConnection {
     /// Unavailable with stale context. Never set by an ordinary status
     /// error (those never start a retry at all).
     lost_provider: AtomicBool,
+    /// Set when a session had to be replaced although the link was still up:
+    /// answers came too slowly. The next session asks for less at a time.
+    // ponytail: a server that vanished without closing the link counts as slow
+    // too, and the flag lasts until the next connect; measure the rate instead
+    // if long-lived sessions turn out slow after network drops.
+    slow_link: AtomicBool,
     /// See [`TestHooks`]. Absent (zero-cost) outside a test build.
     #[cfg(test)]
     test_hooks: TestHooks,
@@ -584,7 +590,7 @@ impl SftpConnection {
                 message: format!("failed to create SFTP runtime: {err}"),
             })?;
 
-        let state = rt.block_on(connect_sftp(opts.clone()))?;
+        let state = rt.block_on(connect_sftp(opts.clone(), false))?;
 
         Ok(Self {
             opts,
@@ -595,6 +601,7 @@ impl SftpConnection {
             retry: StdMutex::new(None),
             local_attempts_minted: AtomicU64::new(0),
             lost_provider: AtomicBool::new(false),
+            slow_link: AtomicBool::new(false),
             #[cfg(test)]
             test_hooks: TestHooks::default(),
         })
@@ -686,6 +693,7 @@ impl SftpConnection {
             retry: StdMutex::new(None),
             local_attempts_minted: AtomicU64::new(0),
             lost_provider: AtomicBool::new(false),
+            slow_link: AtomicBool::new(false),
             #[cfg(test)]
             test_hooks: TestHooks::default(),
         })
@@ -933,7 +941,10 @@ impl SftpConnection {
     async fn run_retry_loop(&self, state: &Arc<RetryState>) -> RetryOutcome {
         {
             let mut live = self.state.lock().await;
-            let _ = live.take();
+            // Replacing a session whose link is still up: its answers were too slow.
+            if live.take().is_some_and(|old| !old._ssh.is_closed()) {
+                self.slow_link.store(true, Ordering::Relaxed);
+            }
         }
 
         let mut delay = self.policy.initial_delay;
@@ -989,7 +1000,7 @@ impl SftpConnection {
             }
 
             let connected = tokio::select! {
-                connected = connect_sftp(self.opts.clone()) => connected,
+                connected = connect_sftp(self.opts.clone(), self.slow_link.load(Ordering::Relaxed)) => connected,
                 () = state.stop_notify.notified() => return self.settle_stopped(),
             };
             match connected {
@@ -1321,7 +1332,10 @@ async fn ssh_handshake(
         known_hosts_path: opts.known_hosts_path.clone(),
         refusal: Arc::clone(&refusal),
     };
-    let config = Arc::new(russh::client::Config::default());
+    let mut config = russh::client::Config::default();
+    // Send small requests at once instead of waiting to fill a packet.
+    config.nodelay = true;
+    let config = Arc::new(config);
     within(HANDSHAKE_LIMIT, "TCP/SSH connect", async {
         russh::client::connect(config, (opts.host.as_str(), opts.port), handler)
             .await
@@ -1333,10 +1347,15 @@ async fn ssh_handshake(
     .await
 }
 
-async fn connect_sftp(opts: SftpConnectOptions) -> Result<SftpSessionState> {
+async fn connect_sftp(opts: SftpConnectOptions, slow_link: bool) -> Result<SftpSessionState> {
     let links = Arc::<LinkFeatures>::default();
     let ssh = ssh_handshake(&opts, links.clone()).await?;
-    within(SIGN_IN_LIMIT, "sign-in", open_session(opts, ssh, links)).await
+    within(
+        SIGN_IN_LIMIT,
+        "sign-in",
+        open_session(opts, ssh, links, slow_link),
+    )
+    .await
 }
 
 /// Authenticate and open the SFTP channel.
@@ -1344,6 +1363,7 @@ async fn open_session(
     opts: SftpConnectOptions,
     mut ssh: russh::client::Handle<HostKeyHandler>,
     links: Arc<LinkFeatures>,
+    slow_link: bool,
 ) -> Result<SftpSessionState> {
     let host = opts.host.clone();
     let port = opts.port;
@@ -1396,7 +1416,16 @@ async fn open_session(
             message: format!("SFTP subsystem request failed: {err}"),
         })?;
 
-    let sftp = SftpSession::new(channel.into_stream())
+    // How many requests may wait for an answer at once. Every request must be
+    // answered within the library's 10 seconds, so this also sets the slowest
+    // usable link: 4 reads of 255 KiB need about 100 KB/s, a single one 25 KB/s.
+    let (reads, writes) = if slow_link { (1, 4) } else { (4, 16) };
+    let config = russh_sftp::client::Config {
+        max_concurrent_reads: reads,
+        max_concurrent_writes: writes,
+        ..Default::default()
+    };
+    let sftp = SftpSession::new_with_config(channel.into_stream(), config)
         .await
         .map_err(|err| VfsError::Other {
             message: format!("SFTP session init failed: {err}"),
@@ -1602,6 +1631,8 @@ fn is_reconnectable_io_message(message: &str) -> bool {
         "timeout",
         "senderror",
         "recverror",
+        // The connection ended while a request waited for its answer.
+        "sender dropped",
     ];
     MARKERS.iter().any(|marker| lower.contains(marker))
 }
@@ -1703,6 +1734,42 @@ mod tests {
         );
     }
 
+    /// A dropped link says nothing about speed. Replacing a session whose link
+    /// is still up means its answers were too slow.
+    #[test]
+    fn only_a_session_replaced_on_a_live_link_marks_it_slow() {
+        let server = crate::sftp_fixture::FixtureServer::start(&[]);
+        let conn = SftpConnection::connect(SftpConnectOptions {
+            host: server.addr().ip().to_string(),
+            port: server.addr().port(),
+            username: crate::sftp_fixture::FIXTURE_USER.to_owned(),
+            auth: crate::SftpAuth::Password(crate::sftp_fixture::FIXTURE_PASS.to_owned()),
+            remote_root: "/".to_owned(),
+            insecure_accept_any_host_key: true,
+            accept_new_host_key: false,
+            known_hosts_path: None,
+        })
+        .expect("connect");
+        let touch = || {
+            conn.runtime().block_on(async {
+                let guard = conn.lock().await?;
+                let state = SftpConnection::session_ref(&guard)?;
+                let found = state.sftp.canonicalize("/").await;
+                found.map(|_| ()).map_err(|err| VfsError::Io {
+                    message: err.to_string(),
+                })
+            })
+        };
+
+        server.disconnect_clients();
+        conn.run_with_reconnect(touch).expect("reconnect");
+        assert!(!conn.slow_link.load(Ordering::Relaxed));
+
+        conn.reconnect_with_backoff().expect("replace live session");
+        assert!(conn.slow_link.load(Ordering::Relaxed));
+        touch().expect("the slower session works");
+    }
+
     /// Table-driven classification: transport/session-closed → reconnectable;
     /// NotFound / permission / ordinary SFTP status / auth rejection → not.
     ///
@@ -1736,6 +1803,13 @@ mod tests {
                 "session cleared locally",
                 VfsError::Io {
                     message: "SFTP session is not connected".to_owned(),
+                },
+                true,
+            ),
+            (
+                "answer lost with the connection",
+                VfsError::Io {
+                    message: "/file.bin: sender dropped".to_owned(),
                 },
                 true,
             ),

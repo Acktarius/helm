@@ -22,6 +22,11 @@ use tokio::time::timeout;
 /// `Timeout` (reconnectable) instead of hanging on `write_nowait` acks.
 const SFTP_CHUNK_IO_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How much written data may wait for the server's confirmation. Helm keeps a
+/// copy of it, so a dropped connection can send it again. Each confirmation
+/// may also make the server write to disk, so it must not come too often.
+const WRITE_WINDOW: usize = 8 * 1024 * 1024;
+
 /// Counter for unique rename-aside temporary names within this process.
 static RENAME_ASIDE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -601,6 +606,7 @@ impl VfsProvider for SftpProvider {
             dest_remote: remote,
             path_display: display,
             offset: 0,
+            unconfirmed: Vec::new(),
             no_replace: opts.no_replace,
             facts: None,
         })))
@@ -1182,7 +1188,11 @@ struct SftpWriteSink {
     staging_remote: String,
     dest_remote: String,
     path_display: String,
+    /// Bytes the server has confirmed. A dropped connection resumes here.
     offset: u64,
+    /// Bytes sent after `offset` and not confirmed yet; at most
+    /// [`WRITE_WINDOW`] plus one chunk.
+    unconfirmed: Vec<u8>,
     /// [`WriteOptions::no_replace`]: publish with a plain (non-replacing)
     /// rename and report an occupant as [`VfsError::AlreadyExists`].
     no_replace: bool,
@@ -1224,31 +1234,49 @@ impl SftpWriteSink {
                     "write handle for {path} used after it was completed or abandoned"
                 ),
             })?;
-            let n = match timeout(SFTP_CHUNK_IO_TIMEOUT, file.write(buf)).await {
-                Ok(Ok(n)) => n,
-                Ok(Err(err)) => {
-                    return Err(VfsError::Io {
-                        message: format!("{path}: {err}"),
-                    });
-                }
-                Err(_) => {
-                    return Err(VfsError::Io {
-                        message: format!("{path}: Timeout"),
-                    });
-                }
-            };
-            // russh-sftp AsyncWrite uses write_nowait; flush waits for acks (with
-            // our timeout) so offset only advances for durable bytes.
-            match timeout(SFTP_CHUNK_IO_TIMEOUT, file.flush()).await {
-                Ok(Ok(())) => Ok(n),
-                Ok(Err(err)) => Err(VfsError::Io {
-                    message: format!("{path}: {err}"),
-                }),
-                Err(_) => Err(VfsError::Io {
-                    message: format!("{path}: Timeout"),
-                }),
-            }
+            // Returns before the server answers; `confirm_once` collects the
+            // answers, so `offset` only advances for bytes the server has.
+            await_io(&path, file.write(buf)).await
         })
+    }
+
+    /// Wait until the server has confirmed everything sent so far.
+    fn confirm_once(&mut self) -> Result<()> {
+        if self.unconfirmed.is_empty() {
+            return Ok(());
+        }
+        let path = self.path_display.clone();
+        self.conn.runtime().block_on(async {
+            let mut guard = self.file.lock().await;
+            let file = guard.as_mut().ok_or_else(|| VfsError::Other {
+                message: format!(
+                    "write handle for {path} used after it was completed or abandoned"
+                ),
+            })?;
+            await_io(&path, file.flush()).await
+        })?;
+        self.offset = self.offset.saturating_add(self.unconfirmed.len() as u64);
+        self.unconfirmed.clear();
+        Ok(())
+    }
+
+    /// Run `op`; when the connection dropped, reconnect, send the unconfirmed
+    /// bytes again from `offset` and run it once more.
+    fn with_resume<T>(&mut self, op: impl Fn(&mut Self) -> Result<T>) -> Result<T> {
+        match op(self) {
+            Err(err) if is_reconnectable(&err) => {
+                self.conn.reconnect_with_backoff()?;
+                self.reopen_staging_at_offset()?;
+                let again = std::mem::take(&mut self.unconfirmed);
+                let mut sent = 0;
+                while sent < again.len() {
+                    sent += self.write_chunk_once(&again[sent..])?;
+                }
+                self.unconfirmed = again;
+                op(self)
+            }
+            done => done,
+        }
     }
 
     fn reopen_staging_at_offset(&mut self) -> Result<()> {
@@ -1290,7 +1318,7 @@ impl SftpWriteSink {
         });
     }
 
-    /// Flush + close the live file, then atomic-publish staging → dest.
+    /// Close the fully confirmed file, then atomic-publish staging → dest.
     fn finish_once(&mut self) -> Result<()> {
         let path = self.path_display.clone();
         let staging = self.staging_remote.clone();
@@ -1301,15 +1329,7 @@ impl SftpWriteSink {
                 message: format!("write handle for {path} completed twice"),
             })?;
 
-            if let Err(err) = await_io(&path, file.flush()).await {
-                // Keep staging on reconnectable failure so resume can publish.
-                if !is_reconnectable(&err) {
-                    let _ = self.remove_staging_locked().await;
-                } else {
-                    *guard = Some(file);
-                }
-                return Err(err);
-            }
+            // Keep staging on reconnectable failure so resume can publish.
             if let Err(err) = await_io(&path, file.shutdown()).await {
                 if !is_reconnectable(&err) {
                     let _ = self.remove_staging_locked().await;
@@ -1450,7 +1470,8 @@ impl SftpWriteSink {
 impl WriteSink for SftpWriteSink {
     fn carry_file_facts(&mut self, facts: FileFacts) {
         self.facts = Some(facts);
-        if let Some(mode) = facts.mode().filter(|_| self.offset == 0) {
+        let untouched = self.offset == 0 && self.unconfirmed.is_empty();
+        if let Some(mode) = facts.mode().filter(|_| untouched) {
             // Private before the first byte. The owner keeps access until the
             // file is published: a dropped connection reopens it.
             self.conn
@@ -1460,20 +1481,16 @@ impl WriteSink for SftpWriteSink {
     }
 
     fn write_chunk(&mut self, buf: &[u8]) -> Result<usize> {
-        let accepted = match self.write_chunk_once(buf) {
-            Ok(n) => n,
-            Err(err) if is_reconnectable(&err) => {
-                self.conn.reconnect_with_backoff()?;
-                self.reopen_staging_at_offset()?;
-                self.write_chunk_once(buf)?
-            }
-            Err(err) => return Err(err),
-        };
-        self.offset = self.offset.saturating_add(accepted as u64);
+        if self.unconfirmed.len() >= WRITE_WINDOW {
+            self.with_resume(Self::confirm_once)?;
+        }
+        let accepted = self.with_resume(|sink| sink.write_chunk_once(buf))?;
+        self.unconfirmed.extend_from_slice(&buf[..accepted]);
         Ok(accepted)
     }
 
     fn finish(&mut self) -> Result<()> {
+        self.with_resume(Self::confirm_once)?;
         match self.finish_once() {
             Ok(()) => Ok(()),
             Err(err) if is_reconnectable(&err) => {
@@ -1486,8 +1503,9 @@ impl WriteSink for SftpWriteSink {
     }
 
     fn check_staged(&mut self, check: &mut StagedCheck<'_>) -> Result<CheckVerdict> {
-        // Each write chunk has already flushed its acknowledgements. Open a
+        // The server must have every byte before they are read back. Open a
         // separate read handle, leaving the writer ready for normal publication.
+        self.with_resume(Self::confirm_once)?;
         let file = self.conn.run_with_reconnect(|| {
             self.conn.runtime().block_on(async {
                 let guard = self.conn.lock().await?;

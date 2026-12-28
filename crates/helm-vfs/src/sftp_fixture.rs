@@ -13,7 +13,7 @@ use std::fs;
 use std::io::{Read as _, Seek, SeekFrom, Write as _};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -57,6 +57,15 @@ impl ClientRegistry {
     }
 }
 
+/// Lets tests see and hold the transfer requests the server receives.
+#[derive(Default)]
+struct TransferProbe {
+    /// File reads received so far.
+    reads: AtomicUsize,
+    /// Held by a test to keep every write unanswered.
+    write_gate: StdMutex<()>,
+}
+
 /// Embedded SFTP server serving `root` on 127.0.0.1 with an ephemeral port.
 pub struct FixtureServer {
     addr: SocketAddr,
@@ -71,6 +80,7 @@ pub struct FixtureServer {
     /// not carry full POSIX `0o7777` mode bits).
     #[cfg_attr(unix, allow(dead_code))]
     posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
+    probe: Arc<TransferProbe>,
     /// Signals the accept loop to stop permanently — see [`Self::stop_accepting`].
     stop_accept: Arc<tokio::sync::Notify>,
     join: std::thread::JoinHandle<()>,
@@ -96,12 +106,17 @@ impl FixtureServer {
             .set_nonblocking(true)
             .expect("nonblocking listener");
 
-        let serve_root = root.path().to_path_buf();
         let clients = Arc::new(ClientRegistry::default());
         let clients_for_loop = Arc::clone(&clients);
         let posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>> =
             Arc::new(StdMutex::new(HashMap::new()));
-        let posix_modes_for_loop = Arc::clone(&posix_modes);
+        let probe = Arc::<TransferProbe>::default();
+        let server = FixtureSsh {
+            root: root.path().to_path_buf(),
+            client_key: client_public_key,
+            posix_modes: Arc::clone(&posix_modes),
+            probe: Arc::clone(&probe),
+        };
         let stop_accept = Arc::new(tokio::sync::Notify::new());
         let stop_accept_for_loop = Arc::clone(&stop_accept);
         let join = std::thread::Builder::new()
@@ -117,11 +132,9 @@ impl FixtureServer {
                         tokio::net::TcpListener::from_std(listener).expect("tokio listener");
                     run_fixture_server(
                         tokio_listener,
-                        serve_root,
+                        server,
                         host_key,
-                        client_public_key,
                         clients_for_loop,
-                        posix_modes_for_loop,
                         stop_accept_for_loop,
                     )
                     .await;
@@ -145,6 +158,7 @@ impl FixtureServer {
             root,
             clients,
             posix_modes,
+            probe,
             stop_accept,
             join,
         }
@@ -181,6 +195,16 @@ impl FixtureServer {
                 .get(&canon)
                 .copied()
         }
+    }
+
+    /// How many file reads the server has received.
+    pub fn reads_received(&self) -> usize {
+        self.probe.reads.load(Ordering::SeqCst)
+    }
+
+    /// Leave every write unanswered until the guard is dropped.
+    pub fn hold_writes(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.probe.write_gate.lock().expect("write gate")
     }
 
     /// Server host public key (for known_hosts pinning tests).
@@ -406,11 +430,9 @@ pub fn populate_tree(base: &Path, tree: &[(&str, FixtureNode)]) {
 
 async fn run_fixture_server(
     listener: tokio::net::TcpListener,
-    root: PathBuf,
+    mut server: FixtureSsh,
     host_key: PrivateKey,
-    client_key: PublicKey,
     clients: Arc<ClientRegistry>,
-    posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
     stop_accept: Arc<tokio::sync::Notify>,
 ) {
     let mut config = russh::server::Config::default();
@@ -418,11 +440,6 @@ async fn run_fixture_server(
     config.auth_rejection_time_initial = Some(Duration::from_secs(0));
     config.keys = vec![host_key];
     let config = Arc::new(config);
-    let mut server = FixtureSsh {
-        root,
-        client_key,
-        posix_modes,
-    };
     loop {
         let (socket, _) = tokio::select! {
             accepted = listener.accept() => match accepted {
@@ -436,6 +453,8 @@ async fn run_fixture_server(
         // Duplicate the fd so disconnect_clients can shutdown the connection
         // while run_stream still owns the tokio half.
         let std_socket = socket.into_std().expect("sftp fixture socket into_std");
+        // Answer at once, as OpenSSH does.
+        let _ = std_socket.set_nodelay(true);
         let kill_socket = std_socket
             .try_clone()
             .expect("sftp fixture socket try_clone");
@@ -459,6 +478,7 @@ struct FixtureSsh {
     root: PathBuf,
     client_key: PublicKey,
     posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
+    probe: Arc<TransferProbe>,
 }
 
 impl russh::server::Server for FixtureSsh {
@@ -469,6 +489,7 @@ impl russh::server::Server for FixtureSsh {
             root: self.root.clone(),
             client_key: self.client_key.clone(),
             posix_modes: Arc::clone(&self.posix_modes),
+            probe: Arc::clone(&self.probe),
             channels: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -478,6 +499,7 @@ struct FixtureSshSession {
     root: PathBuf,
     client_key: PublicKey,
     posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
+    probe: Arc<TransferProbe>,
     channels: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
 }
 
@@ -545,7 +567,11 @@ impl russh::server::Handler for FixtureSshSession {
     ) -> Result<(), Self::Error> {
         if name == "sftp" {
             let channel = self.take_channel(channel_id).await;
-            let sftp = FsSftp::new(self.root.clone(), Arc::clone(&self.posix_modes));
+            let sftp = FsSftp::new(
+                self.root.clone(),
+                Arc::clone(&self.posix_modes),
+                Arc::clone(&self.probe),
+            );
             session.channel_success(channel_id)?;
             russh_sftp::server::run(channel.into_stream(), sftp).await;
         } else {
@@ -565,6 +591,7 @@ struct FsSftp {
     dirs: HashMap<String, DirHandle>,
     #[cfg_attr(unix, allow(dead_code))]
     posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
+    probe: Arc<TransferProbe>,
 }
 
 struct DirHandle {
@@ -573,7 +600,11 @@ struct DirHandle {
 }
 
 impl FsSftp {
-    fn new(root: PathBuf, posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>) -> Self {
+    fn new(
+        root: PathBuf,
+        posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
+        probe: Arc<TransferProbe>,
+    ) -> Self {
         Self {
             root,
             links: HashMap::new(),
@@ -581,6 +612,7 @@ impl FsSftp {
             files: HashMap::new(),
             dirs: HashMap::new(),
             posix_modes,
+            probe,
         }
     }
 
@@ -887,6 +919,7 @@ impl russh_sftp::server::Handler for FsSftp {
         offset: u64,
         len: u32,
     ) -> Result<Data, Self::Error> {
+        self.probe.reads.fetch_add(1, Ordering::SeqCst);
         let file = self.files.get_mut(&handle).ok_or(StatusCode::Failure)?;
         file.seek(SeekFrom::Start(offset)).map_err(map_io)?;
         let mut buf = vec![0u8; len as usize];
@@ -905,6 +938,7 @@ impl russh_sftp::server::Handler for FsSftp {
         offset: u64,
         data: Vec<u8>,
     ) -> Result<Status, Self::Error> {
+        drop(self.probe.write_gate.lock());
         let file = self.files.get_mut(&handle).ok_or(StatusCode::Failure)?;
         file.seek(SeekFrom::Start(offset)).map_err(map_io)?;
         file.write_all(&data).map_err(map_io)?;
