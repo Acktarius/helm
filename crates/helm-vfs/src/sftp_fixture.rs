@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
-use russh::server::{Auth, Msg, Server as _, Session};
+use russh::server::{Auth, ChannelOpenHandle, Msg, Server as _, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId};
 use russh_sftp::protocol::{
     Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Status, StatusCode, Version,
@@ -413,12 +413,10 @@ async fn run_fixture_server(
     posix_modes: Arc<StdMutex<HashMap<PathBuf, u32>>>,
     stop_accept: Arc<tokio::sync::Notify>,
 ) {
-    let config = russh::server::Config {
-        auth_rejection_time: Duration::from_secs(0),
-        auth_rejection_time_initial: Some(Duration::from_secs(0)),
-        keys: vec![host_key],
-        ..Default::default()
-    };
+    let mut config = russh::server::Config::default();
+    config.auth_rejection_time = Duration::from_secs(0);
+    config.auth_rejection_time_initial = Some(Duration::from_secs(0));
+    config.keys = vec![host_key];
     let config = Arc::new(config);
     let mut server = FixtureSsh {
         root,
@@ -510,9 +508,9 @@ impl russh::server::Handler for FixtureSshSession {
     async fn auth_publickey(
         &mut self,
         user: &str,
-        public_key: &PublicKey,
+        key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
-        if user == FIXTURE_USER && public_key.key_data() == self.client_key.key_data() {
+        if user == FIXTURE_USER && key.public_key.key_data() == self.client_key.key_data() {
             Ok(Auth::Accept)
         } else {
             Ok(Auth::reject())
@@ -522,10 +520,12 @@ impl russh::server::Handler for FixtureSshSession {
     async fn channel_open_session(
         &mut self,
         channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
         _session: &mut Session,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<(), Self::Error> {
         self.channels.lock().await.insert(channel.id(), channel);
-        Ok(true)
+        reply.accept().await;
+        Ok(())
     }
 
     async fn channel_eof(

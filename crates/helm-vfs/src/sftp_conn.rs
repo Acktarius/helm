@@ -1171,11 +1171,20 @@ impl russh::client::Handler for HostKeyHandler {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &PublicKey,
+        presented: &russh::keys::PublicKeyOrCertificate,
     ) -> std::result::Result<bool, Self::Error> {
         if self.insecure_accept_any {
             return Ok(true);
         }
+        // Helm never asks for host certificates and cannot check who signed one,
+        // so a server that sends one anyway is not trusted.
+        let russh::keys::PublicKeyOrCertificate::PublicKey {
+            key: server_public_key,
+            ..
+        } = presented
+        else {
+            return Ok(false);
+        };
 
         let algorithm = host_key_algorithm(server_public_key);
         let fingerprint = host_key_fingerprint(server_public_key);
