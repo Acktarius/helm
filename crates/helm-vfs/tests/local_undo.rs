@@ -1017,6 +1017,16 @@ fn changed_stash_is_rolled_back_to_its_public_destination() {
     let dest = vp("/changed-during-stash.bin");
     let real = dir.path().join("changed-during-stash.bin");
     fs::write(&real, b"before").expect("seed destination");
+    // Both writes can fall into one tick of the Windows clock, and the size is
+    // the same, so an unaged file would sometimes look unchanged. Through its
+    // own handle: Windows stops updating the time for writes of the one used.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&real)
+        .and_then(|file| {
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+        })
+        .expect("age destination");
     let mut external = fs::OpenOptions::new()
         .write(true)
         .open(&real)
