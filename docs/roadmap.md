@@ -374,6 +374,12 @@ candidates.
 - An internal editor, a Git client, a plugin marketplace and a chat sidebar stay
   out of scope.
 
+### Helm-to-Helm sharing (planned after 1.0)
+
+| ID | Feature | First version | Scope considerations |
+|---|---|---|---|
+| R36 | **Helm-to-Helm sharing** | Share a folder with another Helm on the same network, without Samba or a cloud service. Helm lists the other Helms it finds, or you type an address; it remembers the ones you used. The other person approves the first connection. They can take files and, if you allow it, add new ones | Off until you turn it on. Only the chosen folder is reachable. Changing or deleting files on the other computer comes later. Preferred approach: a small built-in SFTP server that allows nothing but file transfer, so Helm's existing SFTP support does the rest. Pairing needs a security review before it ships. Many small files are still slow over SFTP ([ADR-0222](adr/0222-sftp-sends-ahead-and-keeps-unconfirmed-bytes.md) sped up large ones) |
+
 ## 9. Release readiness review (2026-12-18)
 
 The same review compared this roadmap with the code, specs, archived changes and
@@ -417,4 +423,4 @@ check them again before relying on them.
 Six proposed changes wait: `archive-content-compare`,
 `branch-view` (R11), `cloud-storage-access` (R12), `duplicates-and-checksums`
 (R8), `jsonl-viewer-and-link-targets` and `viewer-log-follow`. R10, R13,
-R14 and R19–R35 are also unscheduled. None of these blocks the release.
+R14 and R19–R36 are also unscheduled. None of these blocks the release.
