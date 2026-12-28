@@ -140,8 +140,9 @@ Do not place a helper in a user-writable directory to enable it.
 | `workflow_dispatch` | Same matrix build → upload **workflow** artifacts only (no GitHub Release) |
 
 Draft Releases are intentional: humans review assets before publishing. The
-Release body reminds operators of the soak prerequisite in [soak.md](soak.md);
-the packaging job does **not** re-run or mechanically enforce full-profile soak.
+Release body is written for visitors. The soak prerequisite is a step for whoever
+cuts the tag ([below](#cutting-a-release-tag)); the packaging job does **not** re-run
+or mechanically enforce full-profile soak.
 
 ## Optional signing secrets
 

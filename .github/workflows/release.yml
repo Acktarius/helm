@@ -144,8 +144,9 @@ jobs:
           }
 
       # --- Tag path: draft GitHub Release with installers ---
-      # Release body references docs/soak.md as a human prerequisite. This
-      # workflow does NOT run or verify full-profile soak.
+      # The body is what visitors read. Steps for whoever cuts the release,
+      # such as the soak run, are in docs/packaging.md. This workflow does NOT
+      # run or verify full-profile soak.
       # Signing vars (if any) come only from GITHUB_ENV above — do not list
       # APPLE_* / WINDOWS_* here (empty strings would hard-fail unsigned builds).
       - name: Build and draft Release (tag)
@@ -160,20 +161,28 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: Helm ${{ github.ref_name }}
           releaseBody: |
-            Draft packaging build for `${{ github.ref_name }}`.
+            **Helm is a fast, careful two-pane file manager with undo, Git and full keyboard control.** This is its first public version. See the [front page](${{ github.server_url }}/${{ github.repository }}#readme) for pictures and a comparison.
 
-            Helm is licensed under [GPLv3 only](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/LICENSE).
-            [Download the source for this release](${{ github.server_url }}/${{ github.repository }}/archive/refs/tags/${{ github.ref_name }}.zip).
+            ### Which file do I need?
 
-            Windows is ready to use. **Linux and macOS (Apple chips) are previews.**
+            | System | Status | File |
+            | --- | --- | --- |
+            | Windows 10 and 11, 64-bit | **Ready to use** | `.msi` |
+            | Linux, 64-bit | Preview | `.deb` or `.AppImage` |
+            | macOS, Apple chips | Preview | `.dmg` |
 
-            **Unsigned until signing secrets are configured** — see packaging
-            docs / SECRETS notes. Gatekeeper and SmartScreen warnings are
-            expected for unsigned installers.
+            A preview has the same features, but few people have used it on a real computer yet.
 
-            **Soak prerequisite (human gate):** cut this tag only after green
-            full-profile soak evidence on reference hardware per `docs/soak.md`.
-            This packaging workflow does not execute or verify that soak run.
+            ### The first start
+
+            The installers are not signed yet, so Windows and macOS show a warning. On Windows, choose **More info**, then **Run anyway**.
+
+            ### Good to know
+
+            - Undo works on local drives. It is not available on many network folders and USB sticks. Helm still copies, moves and deletes there.
+            - Found a problem? [Tell us](${{ github.server_url }}/${{ github.repository }}/issues).
+
+            Helm is free under the [GPLv3 only](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/LICENSE). [Download the source for this release](${{ github.server_url }}/${{ github.repository }}/archive/refs/tags/${{ github.ref_name }}.zip).
           releaseDraft: true
           prerelease: false
           uploadUpdaterJson: false

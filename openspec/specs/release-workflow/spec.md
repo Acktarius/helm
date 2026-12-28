@@ -37,13 +37,14 @@ are unsigned until secrets are configured.
 - **THEN** the job completes successfully with installer artifacts and does
   not treat missing signing material as a hard failure
 
-### Requirement: Release notes remind soak prerequisite
-The draft Release body (or workflow-generated notes) SHALL remind operators
-that a release tag is expected only after green full-profile soak evidence on
-reference hardware per `docs/soak.md`, and SHALL NOT claim that the packaging
-workflow itself executed or verified that soak run.
+### Requirement: Release guide names the soak prerequisite
+`docs/packaging.md` SHALL tell whoever cuts a release that a tag is expected only
+after green full-profile soak evidence on reference hardware per `docs/soak.md`.
+The draft Release body SHALL be written for visitors, SHALL say that the
+installers are unsigned while they are, and SHALL NOT claim that the packaging
+workflow executed or verified a soak run.
 
-#### Scenario: Release body references soak docs
+#### Scenario: Release body is ready for visitors
 - **WHEN** a draft Release is created by the tag-triggered workflow
-- **THEN** its body references the soak release rule / `docs/soak.md` without
-  asserting that Actions ran full-profile soak
+- **THEN** its body names the file for each system and which systems are
+  previews, and carries no steps meant for the person cutting the release
