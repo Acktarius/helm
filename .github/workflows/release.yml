@@ -41,7 +41,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Pin explicit Ubuntu LTS versions (GitHub recommends pinning over
+        # ubuntu-latest) so users on both 24.04 (glibc 2.39) and 26.04 get
+        # compatible .deb / AppImage builds.
+        os: [ubuntu-24.04, ubuntu-26.04, windows-latest, macos-latest]
 
     steps:
       - name: Checkout
@@ -51,7 +54,7 @@ jobs:
       # (patchelf, libfuse2, xdg-utils). APPIMAGELAUNCHER_DISABLE avoids
       # AppImageLauncher intercepting linuxdeploy on hosts that ship it.
       - name: Install Tauri system dependencies (Linux)
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -158,6 +161,9 @@ jobs:
         with:
           projectPath: apps/helm-desktop
           args: ${{ runner.os == 'Windows' && '--config package-msi.json' || runner.os == 'Linux' && '--config package-deb.json' || '' }}
+          # Two Linux jobs: put the Ubuntu version in both names so they don't collide.
+          releaseAssetNamePattern: ${{ runner.os == 'Linux' && format('[name]_[version]_[arch]_{0}[ext]', matrix.os) || '' }}
+          workflowArtifactNamePattern: ${{ runner.os == 'Linux' && format('{0}-[arch]-[bundle]', matrix.os) || '' }}
           tagName: ${{ github.ref_name }}
           releaseName: Helm ${{ github.ref_name }}
           releaseBody: |
@@ -208,6 +214,7 @@ jobs:
         with:
           projectPath: apps/helm-desktop
           args: ${{ runner.os == 'Windows' && '--config package-msi.json' || runner.os == 'Linux' && '--config package-deb.json' || '' }}
+          workflowArtifactNamePattern: ${{ runner.os == 'Linux' && format('{0}-[arch]-[bundle]', matrix.os) || '' }}
           uploadUpdaterJson: false
           uploadWorkflowArtifacts: true
           # Intentionally omit tagName / releaseName / releaseDraft so a

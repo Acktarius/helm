@@ -186,8 +186,10 @@ time. On Windows, choose **More info**, then **Run anyway**.
 
 ## Build it yourself
 
-You need [Rust](https://rustup.rs) and Node.js 22. On Linux, also install the
-packages listed in [Running Helm](docs/running-helm.md).
+You need a current [Rust](https://rustup.rs) stable and Node.js 22. Run
+`rustup update stable` first: older stable toolchains fail to build
+(`atomic_try_update` is unstable there; verified with 1.101). On Linux, also
+install the packages listed in [Running Helm](docs/running-helm.md).
 
 ```bash
 # desktop app
